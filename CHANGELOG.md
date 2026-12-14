@@ -8,6 +8,9 @@ Notable changes to Invoice Machine. Format based on
 
 ### Added
 
+- MCP `download_pdf` tool. It returns an invoice's PDF as an embedded
+  `application/pdf` resource, so a model can fetch the file itself instead of
+  getting a URL that needs a browser login. Stale PDFs are re-rendered first.
 - Books Machine export. Settings, Backup & Restore has a Download export link
   (`GET /api/export/books-machine.json`) that writes every client, invoice,
   quote, payment, recurring schedule, the business profile and the logo as a
