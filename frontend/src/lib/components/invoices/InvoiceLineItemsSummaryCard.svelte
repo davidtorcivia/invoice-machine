@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { formatCurrency } from '$lib/stores';
+  import { formatCurrency } from '#lib/stores.js';
 
   let { invoice = {}, items = [] } = $props();
 </script>

@@ -1,10 +1,10 @@
 <script>
-  import { page } from '$app/stores';
+  import { page } from '$app/state';
   import { goto } from '$app/navigation';
-  import Icon from '$lib/components/Icons.svelte';
+  import Icon from '#lib/components/Icons.svelte';
 
-  let status = $derived($page.status);
-  let message = $derived($page.error?.message);
+  let status = $derived(page.status);
+  let message = $derived(page.error?.message);
 
   const errorConfigs = {
     401: {

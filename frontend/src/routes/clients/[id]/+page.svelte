@@ -1,19 +1,19 @@
 <script>
   import { run } from 'svelte/legacy';
 
-  import { page } from '$app/stores';
+  import { page } from '$app/state';
   import { goto } from '$app/navigation';
-  import { clientsApi, invoicesApi } from '$lib/api';
-  import { toast } from '$lib/stores';
-  import Header from '$lib/components/Header.svelte';
-  import Icon from '$lib/components/Icons.svelte';
-  import ConfirmModal from '$lib/components/ConfirmModal.svelte';
-  import ClientInvoicesCard from '$lib/components/clients/ClientInvoicesCard.svelte';
-  import ClientSidebarDetails from '$lib/components/clients/ClientSidebarDetails.svelte';
-  import ClientStatsGrid from '$lib/components/clients/ClientStatsGrid.svelte';
+  import { clientsApi, invoicesApi } from '#lib/api.js';
+  import { toast } from '#lib/stores.js';
+  import Header from '#lib/components/Header.svelte';
+  import Icon from '#lib/components/Icons.svelte';
+  import ConfirmModal from '#lib/components/ConfirmModal.svelte';
+  import ClientInvoicesCard from '#lib/components/clients/ClientInvoicesCard.svelte';
+  import ClientSidebarDetails from '#lib/components/clients/ClientSidebarDetails.svelte';
+  import ClientStatsGrid from '#lib/components/clients/ClientStatsGrid.svelte';
 
 
-  let client = $state(/** @type {import('$lib/types').Client|null} */ (null));
+  let client = $state(/** @type {import('#lib/types.js').Client|null} */ (null));
   let invoices = $state([]);
   let loading = $state(true);
   let showDeleteModal = $state(false);
@@ -57,7 +57,7 @@
   function cancelDelete() {
     showDeleteModal = false;
   }
-  let clientId = $derived($page.params.id || '');
+  let clientId = $derived(page.params.id || '');
   run(() => {
     if (clientId) loadData();
   });

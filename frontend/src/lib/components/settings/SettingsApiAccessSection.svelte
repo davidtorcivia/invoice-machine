@@ -1,10 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import CollapsibleSection from '$lib/components/CollapsibleSection.svelte';
-  import Icon from '$lib/components/Icons.svelte';
+  import CollapsibleSection from '#lib/components/CollapsibleSection.svelte';
+  import Icon from '#lib/components/Icons.svelte';
   import SettingsApiKeyManager from './SettingsApiKeyManager.svelte';
-  import { apiKeysApi } from '$lib/api';
-  import { toast } from '$lib/stores';
+  import { apiKeysApi } from '#lib/api.js';
+  import { toast } from '#lib/stores.js';
 
   interface ApiKey {
     id: number;

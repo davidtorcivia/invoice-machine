@@ -1,16 +1,16 @@
 <script>
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
-  import { page } from '$app/stores';
-  import { clientsApi } from '$lib/api';
-  import { clientSortOptions } from '$lib/clients/config';
-  import { toast } from '$lib/stores';
-  import Header from '$lib/components/Header.svelte';
-  import Icon from '$lib/components/Icons.svelte';
-  import ConfirmModal from '$lib/components/ConfirmModal.svelte';
-  import ClientListCard from '$lib/components/clients/ClientListCard.svelte';
-  import ClientsToolbar from '$lib/components/clients/ClientsToolbar.svelte';
-  import Pagination from '$lib/components/Pagination.svelte';
+  import { page } from '$app/state';
+  import { clientsApi } from '#lib/api.js';
+  import { clientSortOptions } from '#lib/clients/config.js';
+  import { toast } from '#lib/stores.js';
+  import Header from '#lib/components/Header.svelte';
+  import Icon from '#lib/components/Icons.svelte';
+  import ConfirmModal from '#lib/components/ConfirmModal.svelte';
+  import ClientListCard from '#lib/components/clients/ClientListCard.svelte';
+  import ClientsToolbar from '#lib/components/clients/ClientsToolbar.svelte';
+  import Pagination from '#lib/components/Pagination.svelte';
 
   const PER_PAGE = 24;
 
@@ -36,7 +36,7 @@
   });
 
   function hydrateFromUrl() {
-    const p = $page.url.searchParams;
+    const p = page.url.searchParams;
     searchQuery = p.get('search') || '';
     sortBy = p.get('sort_by') || 'created_at';
     sortDir = p.get('sort_dir') || 'desc';
@@ -50,10 +50,9 @@
     if (sortDir !== 'desc') p.set('sort_dir', sortDir);
     if (currentPage > 1) p.set('page', String(currentPage));
     const qs = p.toString();
-    goto(qs ? `?${qs}` : $page.url.pathname, {
-      replaceState: true,
-      keepFocus: true,
-      noScroll: true
+    goto(qs ? `?${qs}` : page.url.pathname, {
+      replace: true,
+      reset: false
     });
   }
 

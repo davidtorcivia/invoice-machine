@@ -1,6 +1,6 @@
 <script lang="ts">
-  import Icon from '$lib/components/Icons.svelte';
-  import { getAvatarColor } from '$lib/clients/config';
+  import Icon from '#lib/components/Icons.svelte';
+  import { getAvatarColor } from '#lib/clients/config.js';
 
   let { client = {}, ondelete, onedit, onopen } = $props();
 

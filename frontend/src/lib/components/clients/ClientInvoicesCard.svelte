@@ -1,7 +1,7 @@
 <script lang="ts">
-  import Icon from '$lib/components/Icons.svelte';
-  import { formatDate, formatCurrency } from '$lib/stores';
-  import { statusConfig, getEffectiveStatus } from '$lib/invoices/list';
+  import Icon from '#lib/components/Icons.svelte';
+  import { formatDate, formatCurrency } from '#lib/stores.js';
+  import { statusConfig, getEffectiveStatus } from '#lib/invoices/list.js';
 
   let { invoices = [], onnewinvoice, onopeninvoice } = $props();
 </script>

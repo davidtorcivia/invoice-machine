@@ -1,6 +1,6 @@
 <script>
-  import CollapsibleSection from '$lib/components/CollapsibleSection.svelte';
-  import { currencies } from "$lib/data/currencies";
+  import CollapsibleSection from '#lib/components/CollapsibleSection.svelte';
+  import { currencies } from "#lib/data/currencies.js";
 
   
   /**

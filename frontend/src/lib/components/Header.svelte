@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { toggleSidebar } from '$lib/stores';
+  import { toggleSidebar } from '#lib/stores.js';
   import Icon from './Icons.svelte';
 
   

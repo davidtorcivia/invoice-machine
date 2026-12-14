@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { getBarWidth } from '$lib/reports/format';
+  import { getBarWidth } from '#lib/reports/format.js';
 
   let { clientData = [] } = $props();
 

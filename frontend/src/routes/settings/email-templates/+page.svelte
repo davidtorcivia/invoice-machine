@@ -2,13 +2,13 @@
   import { run } from 'svelte/legacy';
 
   import { onMount } from 'svelte';
-  import { emailApi, invoicesApi } from '$lib/api';
-  import { createUnsavedGuard } from '$lib/unsavedGuard';
-  import { toast } from '$lib/stores';
-  import Header from '$lib/components/Header.svelte';
-  import Icon from '$lib/components/Icons.svelte';
-  import EmailTemplatesEditor from '$lib/components/email/EmailTemplatesEditor.svelte';
-  import EmailTemplatePreviewCard from '$lib/components/email/EmailTemplatePreviewCard.svelte';
+  import { emailApi, invoicesApi } from '#lib/api.js';
+  import { createUnsavedGuard } from '#lib/unsavedGuard.js';
+  import { toast } from '#lib/stores.js';
+  import Header from '#lib/components/Header.svelte';
+  import Icon from '#lib/components/Icons.svelte';
+  import EmailTemplatesEditor from '#lib/components/email/EmailTemplatesEditor.svelte';
+  import EmailTemplatePreviewCard from '#lib/components/email/EmailTemplatePreviewCard.svelte';
 
   let loading = $state(true);
   let saving = $state(false);

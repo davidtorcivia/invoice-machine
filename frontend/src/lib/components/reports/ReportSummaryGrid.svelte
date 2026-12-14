@@ -1,6 +1,6 @@
 <script lang="ts">
-  import Icon from '$lib/components/Icons.svelte';
-  import { reportSummaryCards } from '$lib/reports/format';
+  import Icon from '#lib/components/Icons.svelte';
+  import { reportSummaryCards } from '#lib/reports/format.js';
 
   let { totals = {} } = $props();
 </script>

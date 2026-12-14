@@ -1,12 +1,12 @@
 <script>
   import { onMount } from 'svelte';
-  import { trashApi } from '$lib/api';
-  import { toast } from '$lib/stores';
-  import Header from '$lib/components/Header.svelte';
-  import Icon from '$lib/components/Icons.svelte';
-  import ConfirmModal from '$lib/components/ConfirmModal.svelte';
-  import TrashList from '$lib/components/trash/TrashList.svelte';
-  import { getTrashItemName } from '$lib/trash/helpers';
+  import { trashApi } from '#lib/api.js';
+  import { toast } from '#lib/stores.js';
+  import Header from '#lib/components/Header.svelte';
+  import Icon from '#lib/components/Icons.svelte';
+  import ConfirmModal from '#lib/components/ConfirmModal.svelte';
+  import TrashList from '#lib/components/trash/TrashList.svelte';
+  import { getTrashItemName } from '#lib/trash/helpers.js';
 
   let items = $state([]);
   let loading = $state(true);

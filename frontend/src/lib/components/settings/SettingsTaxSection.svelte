@@ -1,5 +1,5 @@
 <script lang="ts">
-  import CollapsibleSection from '$lib/components/CollapsibleSection.svelte';
+  import CollapsibleSection from '#lib/components/CollapsibleSection.svelte';
 
   interface Props {
     open?: boolean;

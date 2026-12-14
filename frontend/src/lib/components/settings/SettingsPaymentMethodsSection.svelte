@@ -1,9 +1,9 @@
 <script lang="ts">
-  import CollapsibleSection from '$lib/components/CollapsibleSection.svelte';
-  import Icon from '$lib/components/Icons.svelte';
+  import CollapsibleSection from '#lib/components/CollapsibleSection.svelte';
+  import Icon from '#lib/components/Icons.svelte';
   import SettingsPaymentMethodModal from './SettingsPaymentMethodModal.svelte';
-  import { createPaymentMethodDraft } from '$lib/settings/forms';
-  import { toast } from '$lib/stores';
+  import { createPaymentMethodDraft } from '#lib/settings/forms.js';
+  import { toast } from '#lib/stores.js';
 
   interface Props {
     open?: boolean;

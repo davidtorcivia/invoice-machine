@@ -1,6 +1,6 @@
 import { writable } from 'svelte/store';
-import { browser } from '$app/environment';
-import { request, setCsrfToken } from '$lib/api';
+import { browser } from '$app/env';
+import { request, setCsrfToken } from '#lib/api.js';
 
 /**
  * @typedef {{ id: number, message: string, type: 'success' | 'error' | 'info' }} ToastMessage

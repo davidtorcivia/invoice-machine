@@ -1,5 +1,5 @@
 <script>
-  import Icon from '$lib/components/Icons.svelte';
+  import Icon from '#lib/components/Icons.svelte';
 
   let { labels = [], saving = false, ondiscard, onsave } = $props();
 </script>

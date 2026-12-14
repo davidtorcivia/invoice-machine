@@ -1,14 +1,14 @@
 <script>
   import { onMount } from 'svelte';
-  import { analyticsApi, exportApi, paymentsApi } from '$lib/api';
-  import { toast } from '$lib/stores';
-  import Header from '$lib/components/Header.svelte';
-  import Icon from '$lib/components/Icons.svelte';
-  import AgingReportCard from '$lib/components/reports/AgingReportCard.svelte';
-  import ConsolidatedCard from '$lib/components/reports/ConsolidatedCard.svelte';
-  import ReportSummaryGrid from '$lib/components/reports/ReportSummaryGrid.svelte';
-  import RevenueBreakdownCard from '$lib/components/reports/RevenueBreakdownCard.svelte';
-  import TopClientsCard from '$lib/components/reports/TopClientsCard.svelte';
+  import { analyticsApi, exportApi, paymentsApi } from '#lib/api.js';
+  import { toast } from '#lib/stores.js';
+  import Header from '#lib/components/Header.svelte';
+  import Icon from '#lib/components/Icons.svelte';
+  import AgingReportCard from '#lib/components/reports/AgingReportCard.svelte';
+  import ConsolidatedCard from '#lib/components/reports/ConsolidatedCard.svelte';
+  import ReportSummaryGrid from '#lib/components/reports/ReportSummaryGrid.svelte';
+  import RevenueBreakdownCard from '#lib/components/reports/RevenueBreakdownCard.svelte';
+  import TopClientsCard from '#lib/components/reports/TopClientsCard.svelte';
 
   const EXPORT_KINDS = [
     { kind: 'invoices', label: 'Invoices' },

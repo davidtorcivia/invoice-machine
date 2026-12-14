@@ -2,9 +2,9 @@
   import { createBubbler, stopPropagation } from 'svelte/legacy';
 
   const bubble = createBubbler();
-  import Icon from '$lib/components/Icons.svelte';
-  import { formatDate, formatCurrency } from '$lib/stores';
-  import { getEffectiveStatus, isOverdue } from '$lib/invoices/list';
+  import Icon from '#lib/components/Icons.svelte';
+  import { formatDate, formatCurrency } from '#lib/stores.js';
+  import { getEffectiveStatus, isOverdue } from '#lib/invoices/list.js';
 
   let { invoices = [], selectedIds = new Set(), statusConfig = {}, ondelete, onmarkpaid, onnavigate, ontoggleselect } = $props();
 </script>

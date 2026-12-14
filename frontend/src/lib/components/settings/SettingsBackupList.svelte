@@ -1,7 +1,7 @@
 <script lang="ts">
-  import Icon from '$lib/components/Icons.svelte';
-  import { backupsApi } from '$lib/api';
-  import { formatBackupBytes, formatBackupDate } from '$lib/settings/forms';
+  import Icon from '#lib/components/Icons.svelte';
+  import { backupsApi } from '#lib/api.js';
+  import { formatBackupBytes, formatBackupDate } from '#lib/settings/forms.js';
 
   interface Props {
     backups?: any[];

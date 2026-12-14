@@ -1,5 +1,5 @@
 <script>
-  import { formatCurrency } from '$lib/stores';
+  import { formatCurrency } from '#lib/stores.js';
 
   
   /**
