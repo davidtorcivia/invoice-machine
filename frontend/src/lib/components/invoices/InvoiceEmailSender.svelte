@@ -1,6 +1,6 @@
 <script>
-  import { emailApi } from '$lib/api';
-  import { toast } from '$lib/stores';
+  import { emailApi } from '#lib/api.js';
+  import { toast } from '#lib/stores.js';
   import SendInvoiceEmailModal from './SendInvoiceEmailModal.svelte';
 
   let { invoiceId, invoice, documentLabel, onsent = () => {} } = $props();

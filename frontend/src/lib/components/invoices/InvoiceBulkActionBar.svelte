@@ -1,6 +1,6 @@
 <script lang="ts">
   import { fly } from 'svelte/transition';
-  import Icon from '$lib/components/Icons.svelte';
+  import Icon from '#lib/components/Icons.svelte';
 
   interface Props {
     onaction?: (detail?: any) => void;

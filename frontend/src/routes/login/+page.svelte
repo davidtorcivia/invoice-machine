@@ -2,7 +2,7 @@
   import { preventDefault } from 'svelte/legacy';
 
   import { goto } from '$app/navigation';
-  import { auth } from '$lib/stores';
+  import { auth } from '#lib/stores.js';
 
   let username = $state('');
   let password = $state('');

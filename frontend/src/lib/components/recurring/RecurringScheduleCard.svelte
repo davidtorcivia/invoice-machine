@@ -1,6 +1,6 @@
 <script lang="ts">
-  import Icon from '$lib/components/Icons.svelte';
-  import { formatFrequency, formatScheduleDate } from '$lib/recurring/form';
+  import Icon from '#lib/components/Icons.svelte';
+  import { formatFrequency, formatScheduleDate } from '#lib/recurring/form.js';
 
   interface Props {
     ondelete?: (detail?: any) => void;

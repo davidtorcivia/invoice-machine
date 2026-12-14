@@ -2,24 +2,24 @@
   import { onMount } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import { goto } from '$app/navigation';
-  import { page } from '$app/stores';
-  import { invoicesApi, clientsApi } from '$lib/api';
-  import { toast } from '$lib/stores';
-  import Header from '$lib/components/Header.svelte';
-  import Icon from '$lib/components/Icons.svelte';
-  import ConfirmModal from '$lib/components/ConfirmModal.svelte';
-  import InvoiceBulkActionBar from '$lib/components/invoices/InvoiceBulkActionBar.svelte';
-  import InvoiceCards from '$lib/components/invoices/InvoiceCards.svelte';
-  import InvoiceFiltersBar from '$lib/components/invoices/InvoiceFiltersBar.svelte';
-  import Pagination from '$lib/components/Pagination.svelte';
-  import InvoiceTable from '$lib/components/invoices/InvoiceTable.svelte';
+  import { page } from '$app/state';
+  import { invoicesApi, clientsApi } from '#lib/api.js';
+  import { toast } from '#lib/stores.js';
+  import Header from '#lib/components/Header.svelte';
+  import Icon from '#lib/components/Icons.svelte';
+  import ConfirmModal from '#lib/components/ConfirmModal.svelte';
+  import InvoiceBulkActionBar from '#lib/components/invoices/InvoiceBulkActionBar.svelte';
+  import InvoiceCards from '#lib/components/invoices/InvoiceCards.svelte';
+  import InvoiceFiltersBar from '#lib/components/invoices/InvoiceFiltersBar.svelte';
+  import Pagination from '#lib/components/Pagination.svelte';
+  import InvoiceTable from '#lib/components/invoices/InvoiceTable.svelte';
   import {
     getBulkActionLabel,
     getBulkActionMessage,
     sortOptions,
     statusConfig,
     yearOptions
-  } from '$lib/invoices/list';
+  } from '#lib/invoices/list.js';
 
   let invoices = $state([]);
   let clients = $state([]);
@@ -76,7 +76,7 @@
   });
 
   function hydrateFromUrl() {
-    const p = $page.url.searchParams;
+    const p = page.url.searchParams;
     filterStatus = p.get('status') || '';
     // Numeric so it matches the <option value={client.id}> / {year} types.
     filterClient = p.get('client') ? Number(p.get('client')) : '';
@@ -101,10 +101,9 @@
     if (sortDir !== 'desc') p.set('sort_dir', sortDir);
     if (currentPage > 1) p.set('page', String(currentPage));
     const qs = p.toString();
-    goto(qs ? `?${qs}` : $page.url.pathname, {
-      replaceState: true,
-      keepFocus: true,
-      noScroll: true
+    goto(qs ? `?${qs}` : page.url.pathname, {
+      replace: true,
+      reset: false
     });
   }
 

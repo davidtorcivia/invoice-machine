@@ -11,18 +11,21 @@
     "test:smoke": "node tests/smoke.mjs"
   },
   "devDependencies": {
-    "@sveltejs/adapter-static": "^3.0.10",
-    "@sveltejs/kit": "^2.70.1",
+    "@sveltejs/adapter-static": "^4.0.1",
+    "@sveltejs/kit": "^3.5.3",
     "@sveltejs/vite-plugin-svelte": "^7.2.0",
-    "svelte": "^5.56.7",
-    "svelte-check": "^4.7.3",
-    "typescript": "^5.9.0",
+    "svelte": "^5.61.0",
+    "svelte-check": "^4.8.0",
+    "typescript": "^6.0.3",
     "vite": "^8.1.5"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.2.8"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.17"
+  },
+  "imports": {
+    "#lib/*": "./src/lib/*"
   }
 }

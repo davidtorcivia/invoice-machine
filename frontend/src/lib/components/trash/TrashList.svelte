@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { formatDate } from '$lib/stores';
-  import Icon from '$lib/components/Icons.svelte';
-  import { getTrashItemIcon, getTrashItemName } from '$lib/trash/helpers';
+  import { formatDate } from '#lib/stores.js';
+  import Icon from '#lib/components/Icons.svelte';
+  import { getTrashItemIcon, getTrashItemName } from '#lib/trash/helpers.js';
 
   let { items = [], onrestore } = $props();
 </script>

@@ -1,6 +1,6 @@
 <script>
   import { goto } from '$app/navigation';
-  import { searchApi } from '$lib/api';
+  import { searchApi } from '#lib/api.js';
   import Icon from '../Icons.svelte';
   import SidebarSearchResults from './SidebarSearchResults.svelte';
 

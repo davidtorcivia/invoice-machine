@@ -1,6 +1,6 @@
 <script lang="ts">
-  import Icon from '$lib/components/Icons.svelte';
-  import { currencies } from '$lib/data/currencies';
+  import Icon from '#lib/components/Icons.svelte';
+  import { currencies } from '#lib/data/currencies.js';
 
   interface Props {
     clients?: any;

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import Icon from '$lib/components/Icons.svelte';
+  import Icon from '#lib/components/Icons.svelte';
 
   interface Props {
     useDefaultNotes?: boolean;

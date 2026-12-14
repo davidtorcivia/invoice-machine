@@ -1,5 +1,5 @@
 <script>
-  import { page } from '$app/stores';
+  import { page } from '$app/state';
   import Icon from '../Icons.svelte';
 
   let { onnavigate = () => {} } = $props();
@@ -15,7 +15,7 @@
     { path: '/help', label: 'Help', icon: 'help' },
   ];
 
-  let currentPath = $derived($page.url.pathname);
+  let currentPath = $derived(page.url.pathname);
 
   function isActive(path, current) {
     if (path === '/dashboard') {

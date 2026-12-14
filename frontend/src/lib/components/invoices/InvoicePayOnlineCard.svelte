@@ -1,6 +1,6 @@
 <script>
-  import { invoicesApi } from '$lib/api';
-  import { toast } from '$lib/stores';
+  import { invoicesApi } from '#lib/api.js';
+  import { toast } from '#lib/stores.js';
 
   let { invoiceId, invoice, onupdated = () => {} } = $props();
 

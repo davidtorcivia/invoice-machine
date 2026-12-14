@@ -1,7 +1,7 @@
 <script lang="ts">
   import { run } from 'svelte/legacy';
 
-  import { getNormalizedStatus } from '$lib/invoices/list';
+  import { getNormalizedStatus } from '#lib/invoices/list.js';
 
   interface Props {
     invoice?: any;

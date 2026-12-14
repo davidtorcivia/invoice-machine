@@ -8,8 +8,8 @@
     paymentSettingsApi,
     remindersApi,
     fxRatesApi
-  } from '$lib/api';
-  import { parseJsonArray, stringifyJsonArray } from '$lib/json';
+  } from '#lib/api.js';
+  import { parseJsonArray, stringifyJsonArray } from '#lib/json.js';
   import {
     buildBackupPayload,
     buildProfilePayload,
@@ -23,25 +23,25 @@
     mapProfileToApiAccess,
     mapProfileToProfileForm,
     mapSmtpSettingsToForm
-  } from '$lib/settings/forms';
-  import { auth, toast } from '$lib/stores';
-  import { countries } from '$lib/data/countries';
-  import { currencies } from '$lib/data/currencies';
-  import Header from '$lib/components/Header.svelte';
-  import SettingsApiAccessSection from '$lib/components/settings/SettingsApiAccessSection.svelte';
-  import SettingsAccountSection from '$lib/components/settings/SettingsAccountSection.svelte';
-  import SettingsAddressSection from '$lib/components/settings/SettingsAddressSection.svelte';
-  import SettingsBackupSection from '$lib/components/settings/SettingsBackupSection.svelte';
-  import SettingsBusinessInfoSection from '$lib/components/settings/SettingsBusinessInfoSection.svelte';
-  import SettingsInvoiceDefaultsSection from '$lib/components/settings/SettingsInvoiceDefaultsSection.svelte';
-  import SettingsLogoSection from '$lib/components/settings/SettingsLogoSection.svelte';
-  import SettingsPaymentMethodsSection from '$lib/components/settings/SettingsPaymentMethodsSection.svelte';
-  import SettingsSaveBar from '$lib/components/settings/SettingsSaveBar.svelte';
-  import SettingsSmtpSection from '$lib/components/settings/SettingsSmtpSection.svelte';
-  import SettingsTaxSection from '$lib/components/settings/SettingsTaxSection.svelte';
-  import SettingsPaymentsSection from '$lib/components/settings/SettingsPaymentsSection.svelte';
-  import SettingsRemindersSection from '$lib/components/settings/SettingsRemindersSection.svelte';
-  import SettingsFxRatesSection from '$lib/components/settings/SettingsFxRatesSection.svelte';
+  } from '#lib/settings/forms.js';
+  import { auth, toast } from '#lib/stores.js';
+  import { countries } from '#lib/data/countries.js';
+  import { currencies } from '#lib/data/currencies.js';
+  import Header from '#lib/components/Header.svelte';
+  import SettingsApiAccessSection from '#lib/components/settings/SettingsApiAccessSection.svelte';
+  import SettingsAccountSection from '#lib/components/settings/SettingsAccountSection.svelte';
+  import SettingsAddressSection from '#lib/components/settings/SettingsAddressSection.svelte';
+  import SettingsBackupSection from '#lib/components/settings/SettingsBackupSection.svelte';
+  import SettingsBusinessInfoSection from '#lib/components/settings/SettingsBusinessInfoSection.svelte';
+  import SettingsInvoiceDefaultsSection from '#lib/components/settings/SettingsInvoiceDefaultsSection.svelte';
+  import SettingsLogoSection from '#lib/components/settings/SettingsLogoSection.svelte';
+  import SettingsPaymentMethodsSection from '#lib/components/settings/SettingsPaymentMethodsSection.svelte';
+  import SettingsSaveBar from '#lib/components/settings/SettingsSaveBar.svelte';
+  import SettingsSmtpSection from '#lib/components/settings/SettingsSmtpSection.svelte';
+  import SettingsTaxSection from '#lib/components/settings/SettingsTaxSection.svelte';
+  import SettingsPaymentsSection from '#lib/components/settings/SettingsPaymentsSection.svelte';
+  import SettingsRemindersSection from '#lib/components/settings/SettingsRemindersSection.svelte';
+  import SettingsFxRatesSection from '#lib/components/settings/SettingsFxRatesSection.svelte';
 
   let profile = null;
   let loading = $state(true);

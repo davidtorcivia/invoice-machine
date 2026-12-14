@@ -1,8 +1,8 @@
 <script lang="ts">
-  import Icon from '$lib/components/Icons.svelte';
-  import ConfirmModal from '$lib/components/ConfirmModal.svelte';
-  import { apiKeysApi } from '$lib/api';
-  import { formatDate, toast } from '$lib/stores';
+  import Icon from '#lib/components/Icons.svelte';
+  import ConfirmModal from '#lib/components/ConfirmModal.svelte';
+  import { apiKeysApi } from '#lib/api.js';
+  import { formatDate, toast } from '#lib/stores.js';
 
   interface ApiKey {
     id: number;

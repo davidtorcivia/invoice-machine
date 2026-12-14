@@ -1,6 +1,6 @@
 <script lang="ts">
-  import Icon from '$lib/components/Icons.svelte';
-  import { placeholderDescriptions } from '$lib/email/templates';
+  import Icon from '#lib/components/Icons.svelte';
+  import { placeholderDescriptions } from '#lib/email/templates.js';
 
   interface Props {
     subjectTemplate?: string;

@@ -1,5 +1,5 @@
 <script>
-  import CollapsibleSection from '$lib/components/CollapsibleSection.svelte';
+  import CollapsibleSection from '#lib/components/CollapsibleSection.svelte';
 
   
   /**

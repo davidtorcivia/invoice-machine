@@ -1,12 +1,12 @@
 <script lang="ts">
-  import Icon from '$lib/components/Icons.svelte';
-  import { focusTrap } from '$lib/focusTrap';
-  import InvoiceLineItemsCard from '$lib/components/invoices/InvoiceLineItemsCard.svelte';
-  import InvoiceNotesCard from '$lib/components/invoices/InvoiceNotesCard.svelte';
-  import InvoicePaymentInstructionsCard from '$lib/components/invoices/InvoicePaymentInstructionsCard.svelte';
-  import InvoiceTaxCard from '$lib/components/invoices/InvoiceTaxCard.svelte';
-  import { currencies } from '$lib/data/currencies';
-  import { monthOptions, quarterMonthOptions, weekdayOptions } from '$lib/recurring/form';
+  import Icon from '#lib/components/Icons.svelte';
+  import { focusTrap } from '#lib/focusTrap.js';
+  import InvoiceLineItemsCard from '#lib/components/invoices/InvoiceLineItemsCard.svelte';
+  import InvoiceNotesCard from '#lib/components/invoices/InvoiceNotesCard.svelte';
+  import InvoicePaymentInstructionsCard from '#lib/components/invoices/InvoicePaymentInstructionsCard.svelte';
+  import InvoiceTaxCard from '#lib/components/invoices/InvoiceTaxCard.svelte';
+  import { currencies } from '#lib/data/currencies.js';
+  import { monthOptions, quarterMonthOptions, weekdayOptions } from '#lib/recurring/form.js';
 
   interface Props {
     onclose?: (detail?: any) => void;

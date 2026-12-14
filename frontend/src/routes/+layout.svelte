@@ -2,11 +2,11 @@
   import '@fontsource-variable/inter';
   import '../app.css';
   import { onMount } from 'svelte';
-  import { page } from '$app/stores';
+  import { page } from '$app/state';
   import { goto } from '$app/navigation';
-  import { auth } from '$lib/stores';
-  import Sidebar from '$lib/components/Sidebar.svelte';
-  import Toast from '$lib/components/Toast.svelte';
+  import { auth } from '#lib/stores.js';
+  import Sidebar from '#lib/components/Sidebar.svelte';
+  import Toast from '#lib/components/Toast.svelte';
   interface Props {
     children?: import('svelte').Snippet;
   }
@@ -39,9 +39,9 @@
     return 'Invoice Machine';
   }
 
-  let pageTitle = $derived(getPageTitle($page.url.pathname));
+  let pageTitle = $derived(getPageTitle(page.url.pathname));
 
-  let isPublicRoute = $derived(publicRoutes.includes($page.url.pathname));
+  let isPublicRoute = $derived(publicRoutes.includes(page.url.pathname));
   let isAuthenticated = $derived($auth.authenticated);
   let needsSetup = $derived($auth.needsSetup);
   let loading = $derived($auth.loading);
@@ -53,7 +53,7 @@
 
   $effect(() => {
     if (!loading && !checkFailed) {
-      const path = $page.url.pathname;
+      const path = page.url.pathname;
 
       if (needsSetup && path !== '/setup') {
         goto('/setup');

@@ -3,22 +3,22 @@
 
   import { onMount, tick } from 'svelte';
   import { goto } from '$app/navigation';
-  import { page } from '$app/stores';
-  import { clientsApi, invoicesApi, profileApi } from '$lib/api';
-  import { buildClientPayload, createClientDraft } from '$lib/clients/config';
-  import { parseJsonArray, stringifyJsonArray } from '$lib/json';
-  import { localToday, toast } from '$lib/stores';
-  import { createUnsavedGuard } from '$lib/unsavedGuard';
-  import Header from '$lib/components/Header.svelte';
-  import Icon from '$lib/components/Icons.svelte';
-  import ConfirmModal from '$lib/components/ConfirmModal.svelte';
-  import ClientQuickCreateModal from '$lib/components/clients/ClientQuickCreateModal.svelte';
-  import InvoiceClientDetailsCard from '$lib/components/invoices/InvoiceClientDetailsCard.svelte';
-  import InvoiceDocumentTypeCard from '$lib/components/invoices/InvoiceDocumentTypeCard.svelte';
-  import InvoiceLineItemsCard from '$lib/components/invoices/InvoiceLineItemsCard.svelte';
-  import InvoiceNotesCard from '$lib/components/invoices/InvoiceNotesCard.svelte';
-  import InvoicePaymentInstructionsCard from '$lib/components/invoices/InvoicePaymentInstructionsCard.svelte';
-  import InvoiceTaxCard from '$lib/components/invoices/InvoiceTaxCard.svelte';
+  import { page } from '$app/state';
+  import { clientsApi, invoicesApi, profileApi } from '#lib/api.js';
+  import { buildClientPayload, createClientDraft } from '#lib/clients/config.js';
+  import { parseJsonArray, stringifyJsonArray } from '#lib/json.js';
+  import { localToday, toast } from '#lib/stores.js';
+  import { createUnsavedGuard } from '#lib/unsavedGuard.js';
+  import Header from '#lib/components/Header.svelte';
+  import Icon from '#lib/components/Icons.svelte';
+  import ConfirmModal from '#lib/components/ConfirmModal.svelte';
+  import ClientQuickCreateModal from '#lib/components/clients/ClientQuickCreateModal.svelte';
+  import InvoiceClientDetailsCard from '#lib/components/invoices/InvoiceClientDetailsCard.svelte';
+  import InvoiceDocumentTypeCard from '#lib/components/invoices/InvoiceDocumentTypeCard.svelte';
+  import InvoiceLineItemsCard from '#lib/components/invoices/InvoiceLineItemsCard.svelte';
+  import InvoiceNotesCard from '#lib/components/invoices/InvoiceNotesCard.svelte';
+  import InvoicePaymentInstructionsCard from '#lib/components/invoices/InvoicePaymentInstructionsCard.svelte';
+  import InvoiceTaxCard from '#lib/components/invoices/InvoiceTaxCard.svelte';
 
   /**
    * @typedef {{ id: string, name: string, instructions?: string }} PaymentMethod
@@ -29,7 +29,7 @@
 
   /** @type {ClientSummary[]} */
   let clients = $state([]);
-  let profile = $state(/** @type {import('$lib/types').BusinessProfile|null} */ (null));
+  let profile = $state(/** @type {import('#lib/types.js').BusinessProfile|null} */ (null));
   let loading = $state(false);
   let saving = $state(false);
 
@@ -103,7 +103,7 @@
     try {
       clients = await clientsApi.list();
       // Preselect a client when arriving from a client page (?client=<id>).
-      const requested = $page.url.searchParams.get('client');
+      const requested = page.url.searchParams.get('client');
       if (requested && clients.some((c) => c.id === parseInt(requested))) {
         clientId = Number(requested);
       }

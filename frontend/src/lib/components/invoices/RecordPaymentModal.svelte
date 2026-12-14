@@ -1,7 +1,7 @@
 <script>
   import { self, preventDefault } from 'svelte/legacy';
-  import { focusTrap } from '$lib/focusTrap';
-  import { formatCurrency, localToday } from '$lib/stores';
+  import { focusTrap } from '#lib/focusTrap.js';
+  import { formatCurrency, localToday } from '#lib/stores.js';
 
   /**
    * @typedef {Object} Props

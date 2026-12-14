@@ -1,5 +1,5 @@
 <script>
-  import { theme } from '$lib/stores';
+  import { theme } from '#lib/stores.js';
   import Icon from './Icons.svelte';
 
   let currentTheme = $derived($theme);

@@ -1,6 +1,6 @@
 <script>
-  import Icon from '$lib/components/Icons.svelte';
-  import { formatCurrency } from '$lib/stores';
+  import Icon from '#lib/components/Icons.svelte';
+  import { formatCurrency } from '#lib/stores.js';
 
   /** @typedef {{ description: string, quantity: number, unit_price: string | number, unit_type: string }} InvoiceItemDraft */
 

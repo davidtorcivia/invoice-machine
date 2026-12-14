@@ -1,24 +1,24 @@
 <script>
   import { run } from 'svelte/legacy';
 
-  import { page } from '$app/stores';
+  import { page } from '$app/state';
   import { goto } from '$app/navigation';
-  import { invoicesApi, paymentsApi } from '$lib/api';
-  import { toast } from '$lib/stores';
-  import Header from '$lib/components/Header.svelte';
-  import ConfirmModal from '$lib/components/ConfirmModal.svelte';
-  import InvoiceClientCard from '$lib/components/invoices/InvoiceClientCard.svelte';
-  import InvoiceConversionLinkCard from '$lib/components/invoices/InvoiceConversionLinkCard.svelte';
-  import InvoiceDetailHeader from '$lib/components/invoices/InvoiceDetailHeader.svelte';
-  import InvoiceEmailSender from '$lib/components/invoices/InvoiceEmailSender.svelte';
-  import InvoiceLineItemsSummaryCard from '$lib/components/invoices/InvoiceLineItemsSummaryCard.svelte';
-  import InvoicePayOnlineCard from '$lib/components/invoices/InvoicePayOnlineCard.svelte';
-  import InvoicePaymentsCard from '$lib/components/invoices/InvoicePaymentsCard.svelte';
-  import InvoiceSidebarDetailsCard from '$lib/components/invoices/InvoiceSidebarDetailsCard.svelte';
-  import InvoiceStatusBanner from '$lib/components/invoices/InvoiceStatusBanner.svelte';
-  import RecordPaymentModal from '$lib/components/invoices/RecordPaymentModal.svelte';
+  import { invoicesApi, paymentsApi } from '#lib/api.js';
+  import { toast } from '#lib/stores.js';
+  import Header from '#lib/components/Header.svelte';
+  import ConfirmModal from '#lib/components/ConfirmModal.svelte';
+  import InvoiceClientCard from '#lib/components/invoices/InvoiceClientCard.svelte';
+  import InvoiceConversionLinkCard from '#lib/components/invoices/InvoiceConversionLinkCard.svelte';
+  import InvoiceDetailHeader from '#lib/components/invoices/InvoiceDetailHeader.svelte';
+  import InvoiceEmailSender from '#lib/components/invoices/InvoiceEmailSender.svelte';
+  import InvoiceLineItemsSummaryCard from '#lib/components/invoices/InvoiceLineItemsSummaryCard.svelte';
+  import InvoicePayOnlineCard from '#lib/components/invoices/InvoicePayOnlineCard.svelte';
+  import InvoicePaymentsCard from '#lib/components/invoices/InvoicePaymentsCard.svelte';
+  import InvoiceSidebarDetailsCard from '#lib/components/invoices/InvoiceSidebarDetailsCard.svelte';
+  import InvoiceStatusBanner from '#lib/components/invoices/InvoiceStatusBanner.svelte';
+  import RecordPaymentModal from '#lib/components/invoices/RecordPaymentModal.svelte';
 
-  let invoice = $state(/** @type {import('$lib/types').Invoice|null} */ (null));
+  let invoice = $state(/** @type {import('#lib/types.js').Invoice|null} */ (null));
   let items = $state([]);
   let loading = $state(true);
   let generatingPdf = $state(false);
@@ -168,7 +168,7 @@
     showConvertModal = false;
   }
 
-  let invoiceId = $derived($page.params.id || '');
+  let invoiceId = $derived(page.params.id || '');
   run(() => {
     if (invoiceId) loadInvoice();
   });

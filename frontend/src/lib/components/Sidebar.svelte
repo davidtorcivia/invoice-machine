@@ -1,5 +1,5 @@
 <script>
-  import { sidebarOpen, toggleSidebar } from '$lib/stores';
+  import { sidebarOpen, toggleSidebar } from '#lib/stores.js';
   import Icon from './Icons.svelte';
   import SidebarSearch from './sidebar/SidebarSearch.svelte';
   import SidebarNav from './sidebar/SidebarNav.svelte';

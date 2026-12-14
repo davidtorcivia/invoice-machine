@@ -1,5 +1,5 @@
 <script>
-  import { toast } from '$lib/stores';
+  import { toast } from '#lib/stores.js';
   import Icon from './Icons.svelte';
 </script>
 

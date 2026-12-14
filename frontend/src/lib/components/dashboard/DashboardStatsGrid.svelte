@@ -1,6 +1,6 @@
 <script lang="ts">
-  import Icon from '$lib/components/Icons.svelte';
-  import { formatCurrency } from '$lib/stores';
+  import Icon from '#lib/components/Icons.svelte';
+  import { formatCurrency } from '#lib/stores.js';
 
   let { stats = {
     totalOutstanding: 0,

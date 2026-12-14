@@ -1,9 +1,9 @@
 <script lang="ts">
-  import CollapsibleSection from '$lib/components/CollapsibleSection.svelte';
-  import Icon from '$lib/components/Icons.svelte';
-  import ConfirmModal from '$lib/components/ConfirmModal.svelte';
-  import { profileApi } from '$lib/api';
-  import { toast } from '$lib/stores';
+  import CollapsibleSection from '#lib/components/CollapsibleSection.svelte';
+  import Icon from '#lib/components/Icons.svelte';
+  import ConfirmModal from '#lib/components/ConfirmModal.svelte';
+  import { profileApi } from '#lib/api.js';
+  import { toast } from '#lib/stores.js';
 
   interface Props {
     open?: boolean;

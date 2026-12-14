@@ -26,6 +26,15 @@ Notable changes to Invoice Machine. Format based on
 
 ### Changed
 
+- The frontend is on SvelteKit 3 (adapter-static 4, TypeScript 6). SvelteKit
+  2.70.4, the last 2.x release, carries a high-severity advisory with no 2.x
+  fix. The kit config moved from `svelte.config.js` into the `sveltekit()`
+  plugin in `vite.config.js`, `$lib` imports became `#lib` subpath imports,
+  and `$app/stores` became `$app/state`. Node 22.17 or newer is required to
+  build the frontend.
+- Locked dependencies were bumped to clear audit advisories: Pillow 13.0.0,
+  mcp 2.3.0, opentelemetry-api 1.46.1, brotli 1.2.1, certifi, vite and
+  source-map-js.
 - The database now enforces the NOT NULL constraints the models already
   declared; migrations had left 44 columns nullable. Migration 023 fills
   existing NULLs with the model default, except that a NULL flag the app already

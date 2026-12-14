@@ -1,6 +1,6 @@
 <script>
   import { goto } from '$app/navigation';
-  import { auth } from '$lib/stores';
+  import { auth } from '#lib/stores.js';
   import Icon from '../Icons.svelte';
   import ThemeToggle from '../ThemeToggle.svelte';
 

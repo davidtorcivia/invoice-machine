@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { formatDate } from '$lib/stores';
+  import { formatDate } from '#lib/stores.js';
 
   interface Props {
     invoice?: any;

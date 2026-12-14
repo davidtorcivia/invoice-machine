@@ -1,6 +1,6 @@
 <script lang="ts">
-  import Icon from '$lib/components/Icons.svelte';
-  import { focusTrap } from '$lib/focusTrap';
+  import Icon from '#lib/components/Icons.svelte';
+  import { focusTrap } from '#lib/focusTrap.js';
 
   interface Props {
     show?: boolean;

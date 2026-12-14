@@ -1,6 +1,6 @@
 <script>
   import Icon from './Icons.svelte';
-  import { focusTrap } from '$lib/focusTrap';
+  import { focusTrap } from '#lib/focusTrap.js';
 
   /**
    * @typedef {Object} Props

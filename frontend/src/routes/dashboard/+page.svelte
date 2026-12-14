@@ -1,12 +1,12 @@
 <script>
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
-  import { analyticsApi, invoicesApi, clientsApi } from '$lib/api';
-  import { toast } from '$lib/stores';
-  import Header from '$lib/components/Header.svelte';
-  import Icon from '$lib/components/Icons.svelte';
-  import DashboardStatsGrid from '$lib/components/dashboard/DashboardStatsGrid.svelte';
-  import RecentInvoicesPanel from '$lib/components/dashboard/RecentInvoicesPanel.svelte';
+  import { analyticsApi, invoicesApi, clientsApi } from '#lib/api.js';
+  import { toast } from '#lib/stores.js';
+  import Header from '#lib/components/Header.svelte';
+  import Icon from '#lib/components/Icons.svelte';
+  import DashboardStatsGrid from '#lib/components/dashboard/DashboardStatsGrid.svelte';
+  import RecentInvoicesPanel from '#lib/components/dashboard/RecentInvoicesPanel.svelte';
 
   let stats = $state({
     totalOutstanding: 0,

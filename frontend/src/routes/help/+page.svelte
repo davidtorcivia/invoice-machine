@@ -1,7 +1,7 @@
 <script>
-  import Header from '$lib/components/Header.svelte';
-  import CollapsibleSection from '$lib/components/CollapsibleSection.svelte';
-  import { helpSections } from '$lib/help/content';
+  import Header from '#lib/components/Header.svelte';
+  import CollapsibleSection from '#lib/components/CollapsibleSection.svelte';
+  import { helpSections } from '#lib/help/content.js';
 
   let openSections = $state(Object.fromEntries(helpSections.map((section, index) => [section.key, index === 0])));
 </script>

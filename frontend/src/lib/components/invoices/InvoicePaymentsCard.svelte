@@ -1,6 +1,6 @@
 <script>
-  import { formatCurrency, formatDate } from '$lib/stores';
-  import Icons from '$lib/components/Icons.svelte';
+  import { formatCurrency, formatDate } from '#lib/stores.js';
+  import Icons from '#lib/components/Icons.svelte';
 
   
   /**

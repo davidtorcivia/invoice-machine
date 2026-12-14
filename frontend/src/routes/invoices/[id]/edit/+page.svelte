@@ -2,31 +2,31 @@
   import { run, preventDefault } from 'svelte/legacy';
 
   import { onMount, tick } from 'svelte';
-  import { page } from '$app/stores';
+  import { page } from '$app/state';
   import { goto } from '$app/navigation';
-  import { invoicesApi, profileApi } from '$lib/api';
-  import { parseJsonArray, stringifyJsonArray } from '$lib/json';
-  import { addDays, toast } from '$lib/stores';
-  import { createUnsavedGuard } from '$lib/unsavedGuard';
-  import Header from '$lib/components/Header.svelte';
-  import Icon from '$lib/components/Icons.svelte';
-  import ConfirmModal from '$lib/components/ConfirmModal.svelte';
-  import InvoiceEditDetailsCard from '$lib/components/invoices/InvoiceEditDetailsCard.svelte';
-  import InvoiceLineItemsCard from '$lib/components/invoices/InvoiceLineItemsCard.svelte';
-  import InvoiceNotesCard from '$lib/components/invoices/InvoiceNotesCard.svelte';
-  import InvoicePaymentInstructionsCard from '$lib/components/invoices/InvoicePaymentInstructionsCard.svelte';
-  import InvoiceTaxCard from '$lib/components/invoices/InvoiceTaxCard.svelte';
-  import InvoiceTypeCard from '$lib/components/invoices/InvoiceTypeCard.svelte';
+  import { invoicesApi, profileApi } from '#lib/api.js';
+  import { parseJsonArray, stringifyJsonArray } from '#lib/json.js';
+  import { addDays, toast } from '#lib/stores.js';
+  import { createUnsavedGuard } from '#lib/unsavedGuard.js';
+  import Header from '#lib/components/Header.svelte';
+  import Icon from '#lib/components/Icons.svelte';
+  import ConfirmModal from '#lib/components/ConfirmModal.svelte';
+  import InvoiceEditDetailsCard from '#lib/components/invoices/InvoiceEditDetailsCard.svelte';
+  import InvoiceLineItemsCard from '#lib/components/invoices/InvoiceLineItemsCard.svelte';
+  import InvoiceNotesCard from '#lib/components/invoices/InvoiceNotesCard.svelte';
+  import InvoicePaymentInstructionsCard from '#lib/components/invoices/InvoicePaymentInstructionsCard.svelte';
+  import InvoiceTaxCard from '#lib/components/invoices/InvoiceTaxCard.svelte';
+  import InvoiceTypeCard from '#lib/components/invoices/InvoiceTypeCard.svelte';
 
-  let invoiceId = $derived($page.params.id || '');
+  let invoiceId = $derived(page.params.id || '');
 
   /**
    * @typedef {{ id: string, name: string, instructions?: string }} PaymentMethod
    * @typedef {{ id?: number|string, description: string, quantity: number, unit_type: string, unit_price: string|number }} InvoiceItemDraft
    */
 
-  let invoice = $state(/** @type {import('$lib/types').Invoice|null} */ (null));
-  let profile = $state(/** @type {import('$lib/types').BusinessProfile|null} */ (null));
+  let invoice = $state(/** @type {import('#lib/types.js').Invoice|null} */ (null));
+  let profile = $state(/** @type {import('#lib/types.js').BusinessProfile|null} */ (null));
   let loading = $state(true);
   let saving = $state(false);
   let showDiscardModal = $state(false);

@@ -1,6 +1,6 @@
 <script>
-  import Icon from '$lib/components/Icons.svelte';
-  import { getNormalizedStatus, statusConfig } from '$lib/invoices/list';
+  import Icon from '#lib/components/Icons.svelte';
+  import { getNormalizedStatus, statusConfig } from '#lib/invoices/list.js';
 
   /**
    * @typedef {Object} Props

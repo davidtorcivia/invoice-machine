@@ -1,6 +1,6 @@
 <script lang="ts">
-  import CollapsibleSection from '$lib/components/CollapsibleSection.svelte';
-  import Icon from '$lib/components/Icons.svelte';
+  import CollapsibleSection from '#lib/components/CollapsibleSection.svelte';
+  import Icon from '#lib/components/Icons.svelte';
 
   interface Props {
     open?: boolean;

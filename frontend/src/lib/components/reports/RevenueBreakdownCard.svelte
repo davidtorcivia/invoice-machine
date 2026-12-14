@@ -1,6 +1,6 @@
 <script>
-  import Icon from '$lib/components/Icons.svelte';
-  import { getBarWidth } from '$lib/reports/format';
+  import Icon from '#lib/components/Icons.svelte';
+  import { getBarWidth } from '#lib/reports/format.js';
 
   
   /**

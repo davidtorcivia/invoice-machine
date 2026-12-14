@@ -1,29 +1,29 @@
 <script>
   import { onMount } from 'svelte';
-  import { recurringApi, clientsApi, profileApi, emailApi } from '$lib/api';
-  import { parseJsonArray } from '$lib/json';
-  import { toast } from '$lib/stores';
-  import Header from '$lib/components/Header.svelte';
-  import Icon from '$lib/components/Icons.svelte';
-  import ConfirmModal from '$lib/components/ConfirmModal.svelte';
-  import RecurringScheduleCard from '$lib/components/recurring/RecurringScheduleCard.svelte';
-  import RecurringScheduleModal from '$lib/components/recurring/RecurringScheduleModal.svelte';
+  import { recurringApi, clientsApi, profileApi, emailApi } from '#lib/api.js';
+  import { parseJsonArray } from '#lib/json.js';
+  import { toast } from '#lib/stores.js';
+  import Header from '#lib/components/Header.svelte';
+  import Icon from '#lib/components/Icons.svelte';
+  import ConfirmModal from '#lib/components/ConfirmModal.svelte';
+  import RecurringScheduleCard from '#lib/components/recurring/RecurringScheduleCard.svelte';
+  import RecurringScheduleModal from '#lib/components/recurring/RecurringScheduleModal.svelte';
   import {
     buildSchedulePayload,
     createScheduleFormData,
     createScheduleFormDataFromSchedule
-  } from '$lib/recurring/form';
+  } from '#lib/recurring/form.js';
 
   let schedules = $state([]);
   let clients = $state([]);
-  let profile = $state(/** @type {import('$lib/types').BusinessProfile|null} */ (null));
+  let profile = $state(/** @type {import('#lib/types.js').BusinessProfile|null} */ (null));
   // GET /api/profile deliberately omits SMTP settings, so the auto-email
   // toggle has to ask the endpoint that actually exposes them.
   let smtpEnabled = $state(false);
   let loading = $state(true);
   let saving = $state(false);
   let showModal = $state(false);
-  let editingSchedule = $state(/** @type {import('$lib/types').RecurringSchedule|null} */ (null));
+  let editingSchedule = $state(/** @type {import('#lib/types.js').RecurringSchedule|null} */ (null));
   let formData = $state(createScheduleFormData());
 
   let showDeleteModal = $state(false);
