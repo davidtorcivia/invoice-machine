@@ -368,3 +368,39 @@ def test_main_runs_the_stdio_transport(monkeypatch):
     server.main()
 
     assert run.called
+
+
+@pytest.mark.asyncio
+async def test_download_pdf_returns_embedded_pdf(mcp_db, monkeypatch, tmp_path):
+    """A model can fetch the PDF bytes over MCP, not just a cookie-gated URL."""
+    import base64
+
+    from mcp.client import Client
+
+    from invoice_machine.mcp import document_tools
+    from invoice_machine.mcp.server import mcp
+
+    monkeypatch.setattr(document_tools.settings, "data_dir", tmp_path)
+    client = await client_tools.create_client(name="Pdf Co")
+    invoice = await invoice_tools.create_invoice(
+        client_id=client["id"],
+        items=[{"description": "x", "quantity": 1, "unit_price": "10"}],
+    )
+
+    async def fake_render(session, inv):
+        (tmp_path / "pdfs").mkdir(exist_ok=True)
+        (tmp_path / "pdfs" / "fake.pdf").write_bytes(b"%PDF-1.7 fake")
+        return "pdfs/fake.pdf"
+
+    monkeypatch.setattr("invoice_machine.pdf.generator.generate_pdf", fake_render)
+
+    async with Client(mcp) as mcp_client:
+        result = await mcp_client.call_tool("download_pdf", {"invoice_id": invoice["id"]})
+
+    assert not result.is_error
+    resource = result.content[1].resource
+    assert resource.mime_type == "application/pdf"
+    assert base64.b64decode(resource.blob) == b"%PDF-1.7 fake"
+
+    with pytest.raises(ToolError, match="Invoice 99999 not found"):
+        await document_tools.download_pdf(99999)

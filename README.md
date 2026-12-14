@@ -300,7 +300,7 @@ Running locally with Docker, you can use stdio instead:
 | Analytics | `get_revenue_summary`, `get_consolidated_summary`, `get_client_lifetime_value`, `get_client_invoice_context` |
 | Email | `send_invoice_email`, `preview_invoice_email`, `get_email_templates`, `update_email_templates`, `test_smtp_connection` |
 | Business profile | `get_business_profile`, `update_business_profile`, `add_payment_method`, `remove_payment_method` |
-| Other | `search`, `export_csv`, `generate_pdf`, `list_trash` |
+| Other | `search`, `export_csv`, `generate_pdf`, `download_pdf`, `list_trash` |
 
 ### Key scope
 
