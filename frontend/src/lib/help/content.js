@@ -69,8 +69,8 @@ export const helpSections = [
 <h3>Changing Status</h3>
 <ul>
   <li>Open an invoice and use the status selector at the top, or the <strong>Mark as Sent</strong> / <strong>Mark as Paid</strong> shortcut buttons</li>
-  <li>Marking an invoice paid records the payment date, which is used in reports</li>
-  <li>Sent invoices past their due date are automatically marked <strong>Overdue</strong> once a day</li>
+  <li>Marking an invoice paid records a payment for the balance, dated today. If the money arrived on another day, use <strong>Record payment</strong> and enter that date: money received is reported by the day it arrived</li>
+  <li>Sent invoices past their due date are automatically marked <strong>Overdue</strong> as the next day begins in your timezone</li>
 </ul>
 <h3>Bulk Actions</h3>
 <p>On the Invoices list, select multiple invoices with the checkboxes to <strong>Mark Sent</strong>, <strong>Mark Paid</strong>, or <strong>Delete</strong> them in one step.</p>
@@ -193,7 +193,7 @@ export const helpSections = [
 <h3>Enabling Tax</h3>
 <ol>
   <li>Go to <strong>Settings</strong> and scroll to <strong>Tax Settings</strong></li>
-  <li>Enable tax and set your default rate (e.g., 8.5%)</li>
+  <li>Enable tax and set your default rate (up to three decimals, e.g., 8.875%)</li>
   <li>Optionally set per-client rates in the client editor</li>
   <li>Override on specific invoices as needed</li>
 </ol>`
@@ -212,7 +212,7 @@ export const helpSections = [
 <h3>Managing Schedules</h3>
 <ul>
   <li><strong>Pause/Resume:</strong> Temporarily stop or restart a schedule</li>
-  <li><strong>Trigger Now:</strong> Generate an invoice immediately</li>
+  <li><strong>Generate Now:</strong> Generate an invoice immediately</li>
   <li><strong>Edit:</strong> Modify schedule details and line items</li>
 </ul>
 <p class="note"><strong>Note:</strong> Invoices are automatically generated at 2 AM UTC on the scheduled day.</p>`
@@ -220,7 +220,7 @@ export const helpSections = [
   {
     key: 'emailDelivery',
     title: 'Email Delivery',
-    icon: 'send',
+    icon: 'mail',
     content: `<p>Send invoices directly to clients via SMTP email.</p>
 <h3>Configuration</h3>
 <ol>
@@ -253,7 +253,8 @@ export const helpSections = [
     content: `<p>View revenue insights and client metrics from the <strong>Reports</strong> page.</p>
 <h3>Revenue</h3>
 <ul>
-  <li>Invoiced, paid, outstanding, and overdue for the selected year</li>
+  <li>Invoiced, received, outstanding, and overdue for the selected year</li>
+  <li>Invoiced goes by issue date; received goes by the day each payment arrived, part payments included</li>
   <li>Breakdown by month, quarter, or year</li>
 </ul>
 <h3>Accounts Receivable</h3>
