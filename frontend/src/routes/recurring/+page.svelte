@@ -13,7 +13,8 @@
   import {
     buildSchedulePayload,
     createScheduleFormData,
-    createScheduleFormDataFromSchedule
+    createScheduleFormDataFromSchedule,
+    scheduleError
   } from '#lib/recurring/form.js';
 
   let schedules = $state([]);
@@ -99,12 +100,9 @@
   }
 
   async function saveSchedule() {
-    if (!formData.client_id) {
-      toast.error('Please select a client');
-      return;
-    }
-    if (!formData.name) {
-      toast.error('Please enter a schedule name');
+    const problem = scheduleError(formData);
+    if (problem) {
+      toast.error(problem);
       return;
     }
     const { items, error: itemError } = readLineItems(formData.line_items);
