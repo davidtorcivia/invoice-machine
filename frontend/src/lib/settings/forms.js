@@ -214,3 +214,29 @@ export function formatBackupBytes(bytes) {
 export function formatBackupDate(isoString) {
   return new Date(isoString).toLocaleString();
 }
+
+// Backups run nightly, so a day plus a couple of hours' slack means one was missed.
+const STALE_BACKUP_MS = 26 * 60 * 60 * 1000;
+
+function formatAge(ms) {
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 1) return 'just now';
+  const [count, unit] =
+    minutes < 60
+      ? [minutes, 'minute']
+      : minutes < 48 * 60
+        ? [Math.floor(minutes / 60), 'hour']
+        : [Math.floor(minutes / (24 * 60)), 'day'];
+  return `${count} ${unit}${count === 1 ? '' : 's'} ago`;
+}
+
+/** The newest backup's age, and whether automatic backups have fallen behind. */
+export function describeLastBackup(backups, enabled, now = Date.now()) {
+  // A pre-restore copy holds the data that was replaced; it is not a backup of this data.
+  const times = backups.filter((b) => !b.pre_restore).map((b) => new Date(b.created_at).getTime());
+  if (times.length === 0) {
+    return { label: enabled ? 'No backup yet' : 'No backups. Automatic backups are off', stale: enabled };
+  }
+  const age = Math.max(0, now - Math.max(...times));
+  return { label: `Last backup: ${formatAge(age)}`, stale: enabled && age > STALE_BACKUP_MS };
+}
