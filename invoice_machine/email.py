@@ -9,7 +9,9 @@ from email.mime.base import MIMEBase
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.utils import formataddr, formatdate, make_msgid
+from functools import partial
 from pathlib import Path
+from typing import Any
 
 from starlette.concurrency import run_in_threadpool
 
@@ -23,16 +25,49 @@ settings = get_settings()
 logger = logging.getLogger(__name__)
 
 # Per network operation. smtplib waits forever by default, so a mail server that
-# accepts the connection and then says nothing would hang the caller. A send gets
-# longer: many servers scan the attachment before they accept the message, and
-# giving up then means sending it twice.
+# accepts the connection and then says nothing would hang the caller.
 SMTP_SEND_TIMEOUT_SECONDS = 30
+# For the answer to a complete message. Many servers scan the attachment before they
+# accept it, and giving up then leaves nobody knowing whether it was delivered.
+SMTP_ACCEPT_TIMEOUT_SECONDS = 300
 SMTP_TEST_TIMEOUT_SECONDS = 10
 
 # The last label may be an internationalized one, which is not purely letters.
 EMAIL_REGEX = re.compile(
     r"[a-zA-Z0-9._%+'-]+@(?:[a-zA-Z0-9-]+\.)+(?:xn--[a-zA-Z0-9-]+|[a-zA-Z]{2,})"
 )
+
+
+class DeliveryUnknownError(Exception):
+    """The mail server got the whole message but never said whether it accepted it."""
+
+
+def _send_data(server: smtplib.SMTP, msg: Any) -> tuple[int, bytes]:
+    """smtplib's data(), but losing the final answer is a DeliveryUnknownError.
+
+    smtplib raises the same SMTPServerDisconnected for a connection lost at any point.
+    Sending again is safe for all of them but this one.
+    """
+    code, reply = server.docmd("data")
+    if code != 354:
+        raise smtplib.SMTPDataError(code, reply)
+    if not msg.endswith(b"\r\n"):
+        msg += b"\r\n"
+    server.send(re.sub(rb"(?m)^\.", b"..", msg))
+    if server.sock is not None:
+        server.sock.settimeout(SMTP_ACCEPT_TIMEOUT_SECONDS)
+    try:
+        # Sent apart from the body: until this line the server must discard the message.
+        server.send(b".\r\n")
+        answer = server.getreply()
+    except (smtplib.SMTPServerDisconnected, OSError) as exc:
+        raise DeliveryUnknownError(
+            "The mail server did not confirm the message, so it may have been delivered. "
+            "Check before sending it again."
+        ) from exc
+    if server.sock is not None:
+        server.sock.settimeout(SMTP_SEND_TIMEOUT_SECONDS)
+    return answer
 
 
 def _validate_smtp_target(host: str, port: int) -> None:
@@ -326,8 +361,11 @@ class EmailService:
         body: str,
         attachment_path: Path | None = None,
         attachment_filename: str | None = None,
-    ) -> bool:
-        """Send one message synchronously; call it off the event loop."""
+    ) -> list[str]:
+        """Send one message synchronously; call it off the event loop.
+
+        Returns the addresses the server refused. It raises when it refused them all.
+        """
         host, profile_from_email = self._validate_config()
 
         to_email = sanitize_recipients(to_email)
@@ -379,6 +417,7 @@ class EmailService:
             if implicit_tls
             else smtplib.SMTP(host, port, timeout=SMTP_SEND_TIMEOUT_SECONDS)
         )
+        server.data = partial(_send_data, server)
         try:
             if use_tls and not implicit_tls:
                 # A verifying context: the smtplib default is CERT_NONE.
@@ -387,7 +426,6 @@ class EmailService:
                 server.login(self.profile.smtp_username, smtp_password)
             refused = server.send_message(msg)
             if refused:
-                # smtplib raises only when every recipient is refused.
                 logger.warning("Mail server refused some recipients: %s", refused)
         finally:
             # Not `with`: its QUIT raises on a non-221 reply after the message was
@@ -397,7 +435,7 @@ class EmailService:
             except (smtplib.SMTPException, OSError):
                 server.close()
 
-        return True
+        return list(refused or ())
 
     async def send_invoice(
         self,
@@ -443,7 +481,7 @@ class EmailService:
             safe_invoice_number = sanitize_filename_component(
                 invoice.invoice_number, f"invoice-{invoice.id}"
             )
-            await run_in_threadpool(
+            refused = await run_in_threadpool(
                 self._send_email_sync,
                 to_email,
                 email_subject,
@@ -451,12 +489,20 @@ class EmailService:
                 pdf_path,
                 f"{safe_invoice_number}.pdf",
             )
-            return {
+            result = {
                 "success": True,
                 "recipient": to_email,
                 "subject": email_subject,
                 "invoice_number": invoice.invoice_number,
             }
+            if refused:
+                # Still a success: sending again would repeat it to those who got it.
+                addresses = sanitize_recipients(to_email).split(", ")
+                result["recipient"] = ", ".join(a for a in addresses if a not in refused)
+                result["refused"] = refused
+            return result
+        except DeliveryUnknownError as e:
+            return {"success": False, "error": str(e), "retry": False}
         except Exception as e:
             return {
                 "success": False,

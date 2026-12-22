@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from sqlalchemy import update
 
 from invoice_machine.database import BusinessProfile, Invoice
 from invoice_machine.email import (
@@ -409,7 +410,7 @@ class TestEmailService:
             with patch("invoice_machine.email.settings") as mock_settings:
                 mock_settings.pdf_dir = pdf_dir
 
-                with patch.object(service, "_send_email_sync", return_value=True):
+                with patch.object(service, "_send_email_sync", return_value=[]):
                     with patch(
                         "invoice_machine.email.run_in_threadpool",
                         side_effect=lambda fn, *args, **kwargs: fn(*args, **kwargs),
@@ -434,7 +435,7 @@ class TestEmailService:
             with patch("invoice_machine.email.settings") as mock_settings:
                 mock_settings.pdf_dir = pdf_dir
 
-                with patch.object(service, "_send_email_sync", return_value=True):
+                with patch.object(service, "_send_email_sync", return_value=[]):
                     with patch(
                         "invoice_machine.email.run_in_threadpool",
                         side_effect=lambda fn, *args, **kwargs: fn(*args, **kwargs),
@@ -575,7 +576,7 @@ class TestEmailService:
             patch("invoice_machine.email._validate_smtp_target"),
             patch("smtplib.SMTP", return_value=server),
         ):
-            assert service._send_email_sync("to@example.com", "Subject", "Body") is True
+            assert service._send_email_sync("to@example.com", "Subject", "Body") == []
 
         server.send_message.assert_called_once()
         server.close.assert_called_once()
@@ -801,13 +802,19 @@ class TestDeliveryRecord:
 
         async def render(session, invoice):
             state.rendered.append(invoice.payment_link_url)
-            invoice.pdf_path = "x.pdf"
+            # Pinned and committed like the real one, which leaves updated_at alone.
+            await session.execute(
+                update(Invoice)
+                .where(Invoice.id == invoice.id)
+                .values(pdf_path="x.pdf", updated_at=Invoice.updated_at)
+            )
+            await session.commit()
 
         def deliver(self, to_email, subject, body, *args, **kwargs):
             if state.error:
                 raise state.error
             state.sent.append(SimpleNamespace(to=to_email, subject=subject, body=body))
-            return True
+            return []
 
         monkeypatch.setattr("invoice_machine.pdf.generator.store_invoice_pdf", render)
         monkeypatch.setattr("invoice_machine.email.confined_file", lambda *a, **k: Path(__file__))

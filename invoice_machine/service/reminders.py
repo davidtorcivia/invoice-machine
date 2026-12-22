@@ -178,18 +178,21 @@ def due_offsets_for(
     ]
 
 
-async def _mark_reminders_sent(session: AsyncSession, invoice: Invoice, offsets: list[int]) -> None:
+async def _mark_reminders_sent(
+    session: AsyncSession, invoice: Invoice, offsets: list[int], *, delivered: bool
+) -> None:
     """Add ``offsets`` to the invoice's sent reminders and commit."""
     sent = sorted({*invoice.reminders_sent_list, *offsets})
     # Core UPDATE with updated_at pinned: the column's onupdate would
-    # otherwise mark the invoice stale and force a PDF re-render.
+    # otherwise mark the invoice stale and force a PDF re-render. Pinned to the
+    # column, because an edit made during the send has moved it and must do that.
     await session.execute(
         update(Invoice)
         .where(Invoice.id == invoice.id)
         .values(
             reminders_sent=json.dumps(sent),
-            last_reminder_sent_at=utc_now(),
-            updated_at=invoice.updated_at,
+            last_reminder_sent_at=utc_now() if delivered else Invoice.last_reminder_sent_at,
+            updated_at=Invoice.updated_at,
         )
     )
     await session.commit()
@@ -221,10 +224,12 @@ async def _send_reminder(
         source="reminder",
         reminder_offset=offset,
     )
-    if result.get("success"):
-        # Record the offsets only on a confirmed send, so a transient SMTP
-        # failure retries tomorrow instead of being silently swallowed.
-        await _mark_reminders_sent(session, invoice, covers)
+    delivered = bool(result.get("success"))
+    if delivered or result.get("retry") is False:
+        # Not after a plain failure, so a transient SMTP error retries tomorrow instead
+        # of being silently swallowed. A message that may have been delivered counts
+        # as sent here, or the client would get another copy every day.
+        await _mark_reminders_sent(session, invoice, covers, delivered=delivered)
     return result
 
 
