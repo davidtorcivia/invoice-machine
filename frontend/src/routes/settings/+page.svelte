@@ -212,6 +212,19 @@
   async function persistProfile() {
     await profileApi.update(buildProfilePayload(profileForm, stringifyJsonArray(paymentMethods), apiAccess.appBaseUrl));
     profileSnapshot = profileState();
+    clearOldRates();
+  }
+
+  // The server drops the rates with the currency they convert into. Kept here, they
+  // would be saved again as rates into the new one. Reset directly, not reloaded: a
+  // failed reload would leave them in place.
+  function clearOldRates() {
+    const base = profileForm.defaultCurrencyCode;
+    if (fxSnapshot === '' || base === fxRates.base_currency_code) return;
+    const hadRates = Object.keys(fxRates.rates).length > 0;
+    fxRates = { base_currency_code: base, rates: {} };
+    fxSnapshot = JSON.stringify(fxRates);
+    if (hadRates) toast.info(`Your exchange rates were cleared. Enter new ones into ${base}.`);
   }
 
   async function persistSmtp() {

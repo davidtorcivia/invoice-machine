@@ -145,6 +145,7 @@
  * @property {string} reason                   Plain sentence, dates included
  * @property {string|null} date
  * @property {number|null} days                Whole days since date
+ * @property {boolean} [in_trash]              Only for a payment that was not recorded
  */
 
 /**

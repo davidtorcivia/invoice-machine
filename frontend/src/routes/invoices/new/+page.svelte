@@ -2,11 +2,11 @@
   import { run, preventDefault } from 'svelte/legacy';
 
   import { onMount, tick } from 'svelte';
-  import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { clientsApi, invoicesApi, profileApi } from '#lib/api.js';
   import { buildClientPayload, createClientDraft } from '#lib/clients/config.js';
   import { createLineItem, focusLineItem, lineItemDraft, readLineItems } from '#lib/invoices/lineItems.js';
+  import { usesDefaultNotes } from '#lib/invoices/notes.js';
   import { parseJsonArray, stringifyJsonArray } from '#lib/json.js';
   import { localToday, toast } from '#lib/stores.js';
   import { createUnsavedGuard } from '#lib/unsavedGuard.js';
@@ -138,7 +138,7 @@
     showPaymentInstructions = source.show_payment_instructions !== false;
     selectedPaymentMethods = parseJsonArray(source.selected_payment_methods);
     notes = source.notes || '';
-    useDefaultNotes = !!notes && notes === profile?.default_notes;
+    useDefaultNotes = usesDefaultNotes(source.notes, profile?.default_notes);
     taxEnabled = !!source.tax_enabled;
     if (taxEnabled) {
       taxRate = `${Number(source.tax_rate) || ''}`;
@@ -229,7 +229,9 @@
         // An emptied number input binds null; 0 is a real value (due on receipt).
         payment_terms_days: paymentTermsDays == null ? undefined : Number(paymentTermsDays),
         currency_code: currencyCode,
-        notes: effectiveNotes || undefined,
+        // Blank is sent too: it means the default notes were removed, and leaving them out
+        // would print them. Unless they failed to load, when nobody saw them to remove.
+        notes: profile || notes ? effectiveNotes : undefined,
         document_type: isQuote ? 'quote' : 'invoice',
         client_reference: clientReference || undefined,
         show_payment_instructions: showPaymentInstructions,
@@ -247,8 +249,7 @@
       const invoice = await invoicesApi.create(invoiceData);
 
       toast.success(isQuote ? 'Quote created successfully' : 'Invoice created successfully');
-      guard.allowLeave();
-      goto(`/invoices/${invoice.id}`);
+      guard.leave(`/invoices/${invoice.id}`);
     } catch (error) {
       toast.error(error.message || 'Failed to create invoice');
     } finally {
@@ -292,8 +293,7 @@
 
   function confirmDiscard() {
     showDiscardModal = false;
-    guard.allowLeave();
-    goto('/invoices');
+    guard.leave('/invoices');
   }
 
   let defaultNotesText = $derived(profile?.default_notes || '');

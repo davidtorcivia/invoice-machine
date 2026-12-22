@@ -217,7 +217,9 @@
           bind:taxRate={formData.tax_rate}
           bind:taxName={formData.tax_name}
           checkboxLabel="Apply Tax"
-          disabledHint="Leave unchecked to use client or global default tax settings."
+          disabledHint={formData.no_tax
+            ? 'This schedule adds no tax, whatever the client or default tax settings say.'
+            : 'Leave unchecked to use client or global default tax settings.'}
         />
 
         <InvoicePaymentInstructionsCard

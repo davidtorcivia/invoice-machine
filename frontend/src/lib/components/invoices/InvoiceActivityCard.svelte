@@ -1,7 +1,7 @@
 <script>
   import { onMount } from 'svelte';
   import { invoicesApi } from '#lib/api.js';
-  import { describeEvent, hasUnrecordedPast, paymentDay } from '#lib/invoices/activity.js';
+  import { describeEvent, hasUnrecordedPast, isProblem, paymentDay } from '#lib/invoices/activity.js';
   import { formatDateTime } from '#lib/stores.js';
 
   const FIRST = 6;
@@ -46,7 +46,7 @@
       {#each shown as event (event.id)}
         {@const receivedOn = paymentDay(event)}
         <li>
-          <span class="what" class:text-danger={event.type === 'email_failed'}>{describeEvent(event)}</span>
+          <span class="what" class:text-danger={isProblem(event)}>{describeEvent(event)}</span>
           <span class="note">
             {#if event.type === 'email_failed' && event.detail.recipient}To {event.detail.recipient},{/if}
             <time datetime={event.created_at}>{formatDateTime(event.created_at)}</time>{#if receivedOn}, received {receivedOn}{/if}

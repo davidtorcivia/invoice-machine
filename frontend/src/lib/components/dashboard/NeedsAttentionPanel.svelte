@@ -1,7 +1,8 @@
 <script>
-  import { tick } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import { goto } from '$app/navigation';
   import { emailApi, invoicesApi } from '#lib/api.js';
+  import { announceSent } from '#lib/invoices/activity.js';
   import { formatCurrency, toast } from '#lib/stores.js';
   import ConfirmModal from '#lib/components/ConfirmModal.svelte';
   import Icon from '#lib/components/Icons.svelte';
@@ -24,6 +25,7 @@
 
   /** @type {Record<string, { label: string, badge: string }>} */
   const KINDS = {
+    payment_unrecorded: { label: 'Check payment', badge: 'badge-overdue' },
     email_failed: { label: 'Email failed', badge: 'badge-overdue' },
     quote_accepted: { label: 'Quote accepted', badge: 'badge-paid' },
     overdue: { label: 'Overdue', badge: 'badge-overdue' },
@@ -42,6 +44,9 @@
   let emailSender = $state(/** @type {any} */ (null));
   let actedOn = { id: 0, index: 0 };
 
+  let left = false;
+  onDestroy(() => (left = true));
+
   /** @type {HTMLElement | undefined} */
   let panel = $state();
 
@@ -55,14 +60,17 @@
         convert: 'Convert to invoice',
         add_email: 'Add email',
         review: 'Review'
-      }[item.action] || 'Open'
+      }[item.action] || (item.in_trash ? 'Open trash' : 'Open')
     );
   }
+
+  /** A document in the trash has no page until it is restored. @param {AttentionItem} item */
+  const documentHref = (item) => (item.in_trash ? '/trash' : `/invoices/${item.invoice_id}`);
 
   /** Actions that only go somewhere are links. @param {AttentionItem} item */
   function actionHref(item) {
     if (item.action === 'add_email') return `/clients/${item.client_id}/edit`;
-    if (['review', 'open'].includes(item.action)) return `/invoices/${item.invoice_id}`;
+    if (['review', 'open'].includes(item.action)) return documentHref(item);
     return null;
   }
 
@@ -114,15 +122,13 @@
       if (item.action === 'convert') {
         const created = await invoicesApi.convertQuote(item.invoice_id);
         toast.success(`Created invoice ${created.invoice_number}`);
-        await goto(`/invoices/${created.id}`);
+        if (!left) await goto(`/invoices/${created.id}`);
         return;
       }
       if (item.action === 'send_reminder') {
-        await emailApi.sendReminder(item.invoice_id);
-        toast.success(`Reminder sent to ${item.recipient_email}`);
+        announceSent('Reminder sent', await emailApi.sendReminder(item.invoice_id), item.recipient_email);
       } else {
-        await emailApi.sendInvoice(item.invoice_id);
-        toast.success(`Emailed to ${item.recipient_email}`);
+        announceSent('Emailed', await emailApi.sendInvoice(item.invoice_id), item.recipient_email);
       }
     } catch (error) {
       toast.error(error.message || 'That did not work. Try again.');
@@ -165,7 +171,7 @@
         {@const href = actionHref(item)}
         {@const name = item.client_name || 'No client'}
         <li class="row">
-          <a class="client" href="/invoices/{item.invoice_id}">{name}</a>
+          <a class="client" href={documentHref(item)}>{name}</a>
           <span class="amount num">{formatCurrency(item.amount, item.currency_code)}</span>
           <span class="meta"><span class="num">#{item.invoice_number}</span> &middot; {item.reason}</span>
           <span class="badge {KINDS[item.kind]?.badge || 'badge-draft'}">{KINDS[item.kind]?.label || 'To do'}</span>

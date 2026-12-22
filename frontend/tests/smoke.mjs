@@ -180,7 +180,24 @@ async function seed() {
     cookies,
   );
 
-  return { invoiceId, clientId, clientPage };
+  // A second invoice for a second client, to move between.
+  const other = await api(
+    'POST',
+    '/api/clients',
+    { name: 'Second Client', email: 'second@example.test' },
+    cookies,
+  );
+  const otherClientId = other.json?.id;
+  const otherInvoice = await api(
+    'POST',
+    '/api/invoices',
+    { client_id: otherClientId, items: [{ description: 'Editing', quantity: 1, unit_price: 420 }] },
+    cookies,
+  );
+  const otherInvoiceId = otherInvoice.json?.id;
+  await api('PUT', `/api/invoices/${otherInvoiceId}`, { status: 'sent' }, cookies);
+
+  return { invoiceId, clientId, clientPage, otherClientId, otherInvoiceId };
 }
 
 // ------------------------------------------------------------------- driver
@@ -291,7 +308,7 @@ function check(label, ok, detail = '') {
 
 // ------------------------------------------------------------------- checks
 
-const { invoiceId, clientId, clientPage } = await seed();
+const { invoiceId, clientId, clientPage, otherClientId, otherInvoiceId } = await seed();
 console.log(`\nDriving ${BASE} with ${chromePath}\n`);
 
 await goto('/login');
@@ -884,6 +901,271 @@ check(
   'choosing a page closes the mobile menu',
   (await evaluate(`location.pathname + ${menuOpen}`)) === '/clientsfalse',
 );
+await send('Emulation.clearDeviceMetricsOverride', {}, sessionId);
+
+// ------------------------------------------- one page, one invoice or client
+
+const callApi = `(method, path, body) => fetch(path, {
+  method,
+  headers: {
+    'Content-Type': 'application/json',
+    'X-CSRF-Token': decodeURIComponent(document.cookie.match(/csrf_token=([^;]+)/)[1]),
+  },
+  body: JSON.stringify(body),
+}).then((r) => r.json())`;
+
+/** Follow a link inside the app. goto() reloads it, which hides state that outlives a page. */
+async function follow(path, wait = 1200) {
+  await evaluate(`(() => {
+    const link = document.createElement('a');
+    link.href = ${JSON.stringify(path)};
+    document.querySelector('.page-content').append(link);
+    link.click();
+  })()`);
+  await sleep(wait);
+}
+
+/** Hold back the responses to one address until the next reload. */
+const slowDown = (path, ms) => evaluate(`(() => {
+  const next = window.fetch;
+  window.fetch = async (url, init) => {
+    const response = await next(url, init);
+    if (String(url) === ${JSON.stringify(path)}) await new Promise((r) => setTimeout(r, ${ms}));
+    return response;
+  };
+})()`);
+
+const dialogText = `document.querySelector('[role=dialog]')?.innerText`;
+
+// SvelteKit keeps the page component from one invoice to the next. The dialog stayed open
+// over the other invoice, and Send mailed that one to this one's client.
+for (const label of ['Send Email', 'Record payment', 'Delete']) {
+  await goto(`/invoices/${invoiceId}`);
+  await follow(`/invoices/${otherInvoiceId}`);
+  await evaluate(clickButton(label));
+  await sleep(800);
+  const opened = await evaluate(dialogText);
+  await evaluate('history.back()');
+  await sleep(1200);
+  drainEvents();
+  const left = await evaluate(`[location.pathname, ${dialogText}].join(' ')`);
+  check(
+    `the ${label} dialog closes when Back changes the invoice`,
+    !!opened && left === `/invoices/${invoiceId} `,
+    opened ? String(left).replace(/\s+/g, ' ').slice(0, 120) : 'the dialog never opened',
+  );
+}
+await evaluate(clickButton('Record payment'));
+await sleep(500);
+check(
+  'a dialog opened after Back is about the invoice on screen',
+  (await evaluate(`document.querySelector('#payment-amount')?.value`)) === '950.00',
+);
+
+await goto(`/clients/${clientId}`);
+await follow(`/clients/${otherClientId}`);
+await evaluate(clickButton('Delete Client'));
+await sleep(500);
+await evaluate('history.back()');
+await sleep(1200);
+check(
+  'the delete dialog closes when Back changes the client',
+  (await evaluate(`[location.pathname, ${dialogText}].join(' ')`)) === `/clients/${clientId} `,
+);
+
+// A slow answer for the invoice just left was shown under the next one's address.
+await goto('/invoices');
+await slowDown(`/api/invoices/${invoiceId}`, 1500);
+await follow(`/invoices/${invoiceId}`, 200);
+await follow(`/invoices/${otherInvoiceId}`, 2200);
+const lateLoad = await evaluate(`(async () => {
+  const saved = await fetch('/api' + location.pathname).then((r) => r.json());
+  return document.querySelector('.page-header h1')?.innerText.includes(saved.invoice_number);
+})()`);
+drainEvents();
+check('a late response does not show another invoice', lateLoad === true);
+
+await goto(`/invoices/${attention}`);
+await slowDown(`/api/invoices/${attention}/email-preview`, 1500);
+await evaluate(clickButton('Send reminder'));
+await follow(`/invoices/${invoiceId}`, 2500);
+const lateReminder = await evaluate(dialogText);
+check('a late reminder dialog does not open on another invoice', lateReminder === undefined, lateReminder);
+
+// A save that finishes after the user left took them back to the invoice they had left.
+await goto(`/invoices/${otherInvoiceId}`);
+await follow(`/invoices/${invoiceId}/edit`);
+await slowDown(`/api/invoices/${invoiceId}`, 1500);
+await evaluate(clickButton('Save Changes'));
+await sleep(200);
+await evaluate('history.back()');
+await sleep(2500);
+const afterSave = await evaluate('location.pathname');
+drainEvents();
+check('a late save does not leave the page the user is on', afterSave === `/invoices/${otherInvoiceId}`, afterSave);
+
+// The panel is given two quotes to follow up, because neither can be made a week old here,
+// and a payment for a trashed invoice, which has no page to open.
+await goto('/invoices');
+await slowDown(`/api/invoices/${invoiceId}/email-preview`, 1500);
+await evaluate(`(() => {
+  const real = window.fetch;
+  const json = (body) => new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json' } });
+  const waiting = (id) => ({
+    invoice_id: id, invoice_number: 'Q-' + id, document_type: 'quote', client_name: 'Client ' + id,
+    amount: '10.00', currency_code: 'USD', kind: 'quote_no_response', action: 'follow_up', reason: 'Sent 9 days ago',
+  });
+  const refused = { recipient: 'second@example.test', refused: ['ap@example.test'] };
+  window.fetch = async (url, init) => {
+    if (String(url).endsWith('/analytics/attention')) {
+      return json({
+        total: 3,
+        items: [
+          waiting(${invoiceId}),
+          waiting(${otherInvoiceId}),
+          { ...waiting(0), kind: 'payment_unrecorded', action: 'open', in_trash: true },
+        ],
+      });
+    }
+    if (String(url).endsWith('/send-email')) {
+      window.sent = url + ' to ' + JSON.parse(init.body).recipient_email;
+      return json({ success: true, ...refused });
+    }
+    if (window.sent && String(url).endsWith('/events')) {
+      return json([{ id: 1, type: 'emailed', detail: refused, created_at: '2026-01-02T10:00:00' }]);
+    }
+    return real(url, init);
+  };
+})()`);
+await follow('/dashboard');
+const trashed = await evaluate(`(() => {
+  const row = document.querySelector('.action[data-invoice="0"]').closest('li');
+  return [...row.querySelectorAll('a')].map((a) => a.getAttribute('href')).join(' ');
+})()`);
+check('a payment for a trashed invoice leads to the trash', trashed === '/trash /trash', trashed);
+const followUp = (id) => evaluate(`document.querySelector('.action[data-invoice="${id}"]').click()`);
+await followUp(invoiceId);
+await sleep(300);
+await pressKey('Escape', 27);
+await followUp(otherInvoiceId);
+await sleep(2200);
+await evaluate(clickButton('Send Email', `document.querySelector('[role=dialog]')`));
+await sleep(500);
+const target = await evaluate('window.sent');
+check(
+  'a late preview does not change who an open email goes to',
+  target === `/api/invoices/${otherInvoiceId}/send-email to second@example.test`,
+  String(target),
+);
+const refusal = /Emailed to second@example\.test, but the mail server refused ap@example\.test/;
+const refusedToast = await evaluate(`document.querySelector('.toast')?.innerText`);
+check('a refused address is named after sending', refusal.test(refusedToast), String(refusedToast));
+await follow(`/invoices/${otherInvoiceId}`);
+check(
+  'a refused address is named in the activity',
+  refusal.test(await evaluate(`document.querySelector('#activity-list')?.innerText`)),
+);
+await evaluate(clickButton('Send Email'));
+await sleep(700);
+drainEvents();
+const refusedNotice = await evaluate(`document.querySelector('.already-sent')?.innerText`);
+check(
+  'a refused address is named before sending again',
+  /Already sent to second@example\.test .*refused ap@example\.test/s.test(refusedNotice),
+  String(refusedNotice).trim(),
+);
+
+// ----------------------------------------------------------- settings and notes
+
+// The rates convert into the old currency, so the server drops them. The page kept them
+// and saved them again as rates into the new one.
+await goto('/settings');
+await evaluate(`(${callApi})('PUT', '/api/settings/fx-rates', { rates: { EUR: '1.08' } })`);
+await evaluate(`(${callApi})('PUT', '/api/profile', { default_notes: 'Thank you.' })`);
+await goto('/settings');
+const rates = await evaluate(`(async () => {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const open = async (title) => {
+    const header = [...document.querySelectorAll('button')].find((el) => el.textContent.includes(title));
+    if (header.getAttribute('aria-expanded') !== 'true') header.click();
+    await wait(400);
+  };
+  const save = async () => {
+    [...document.querySelectorAll('button')].find((b) => /^save/i.test(b.textContent.trim()) && !b.disabled).click();
+    await wait(1500);
+  };
+  const set = ${setField};
+  await open('Invoice Defaults');
+  await open('Exchange rates');
+  set('#default-currency', 'GBP');
+  await wait(200);
+  await save();
+  set('#fx-currency', 'CAD');
+  set('#fx-rate', '0.57');
+  await wait(200);
+  ${clickButton('Add')};
+  await wait(200);
+  await save();
+  return JSON.stringify(await fetch('/api/settings/fx-rates').then((r) => r.json()));
+})()`);
+drainEvents();
+check(
+  'a new default currency does not keep the old rates',
+  rates === '{"base_currency_code":"GBP","rates":{"CAD":"0.57"}}',
+  String(rates),
+);
+
+// Leaving the notes out makes the PDF and the client page print the default ones.
+await goto(`/invoices/new?client=${otherClientId}`);
+const removedNotes = await evaluate(`(async () => {
+  const set = ${setField};
+  set('#item-desc-0', 'No notes');
+  set('#item-price-0', '10');
+  document.querySelector('.default-notes-header button').click();
+  await new Promise((r) => setTimeout(r, 300));
+  document.querySelector('form').requestSubmit();
+  await new Promise((r) => setTimeout(r, 1500));
+  return JSON.stringify((await fetch('/api' + location.pathname).then((r) => r.json())).notes);
+})()`);
+check('removed default notes are saved as removed', removedNotes === '""', String(removedNotes));
+await goto(`/invoices/${invoiceId}/edit`);
+check(
+  'the edit form shows the default notes an invoice without its own prints',
+  await evaluate(`document.querySelector('.default-notes-content')?.innerText.includes('Thank you.')`),
+);
+// Settings may arrive after the form. They replaced what had been typed by then.
+await goto('/invoices');
+await slowDown('/api/profile', 1500);
+await follow(`/invoices/${invoiceId}/edit`, 800);
+await evaluate(`(${setField})('textarea[aria-label=Notes]', 'Typed early')`);
+await sleep(1800);
+const typedNotes = await evaluate(`document.querySelector('textarea[aria-label=Notes]')?.value`);
+drainEvents();
+check('late default notes do not replace typed ones', typedNotes === 'Typed early', String(typedNotes));
+
+// Phones: one long word must not make the page scroll sideways.
+await send(
+  'Emulation.setDeviceMetricsOverride',
+  { width: 390, height: 844, deviceScaleFactor: 1, mobile: false },
+  sessionId,
+);
+const tooWide = 'document.documentElement.scrollWidth - innerWidth';
+await evaluate(`(${callApi})('PUT', '/api/invoices/${otherInvoiceId}', { notes: 'https://example.test/' + 'x'.repeat(90) })`);
+await goto(`/invoices/${otherInvoiceId}`);
+const wideNotes = await evaluate(tooWide);
+check('a long link in the notes fits a phone', wideNotes <= 0, `${wideNotes}px too wide`);
+await evaluate(`(() => {
+  const real = window.fetch;
+  window.fetch = async (url, init) => String(url).endsWith('/email-preview')
+    ? new Response(JSON.stringify({ subject: 'Invoice', body: 'https://example.test/pay/' + 'x'.repeat(90) }), {
+        headers: { 'Content-Type': 'application/json' },
+      })
+    : real(url, init);
+})()`);
+await follow('/settings/email-templates', 2500);
+drainEvents();
+const widePreview = await evaluate(`document.querySelector('.preview-body') ? ${tooWide} : 'no preview'`);
+check('a long link in the email preview fits a phone', widePreview <= 0, `${widePreview}px too wide`);
 await send('Emulation.clearDeviceMetricsOverride', {}, sessionId);
 
 // The client page has its own, stricter Content Security Policy, which could block its form.
