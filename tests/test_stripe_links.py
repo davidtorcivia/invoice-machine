@@ -116,7 +116,7 @@ class TestEventExtraction:
             "payment_status": "paid",
             "currency": "usd",
             "amount_total": 25000,
-            "metadata": {"invoice_id": "42"},
+            "metadata": {"invoice_id": "42", "invoice_number": "INV-42"},
         }
         session.update(overrides)
         return {
@@ -129,7 +129,8 @@ class TestEventExtraction:
         details = extract_payment_from_event(self._session_event())
         assert details["invoice_id"] == 42
         assert details["amount"] == Decimal("250.00")
-        assert details["external_id"] == "evt_abc"
+        # The checkout, not the event: one checkout can produce two events.
+        assert details["external_id"] == "cs_test_1"
 
     def test_unpaid_session_is_ignored(self):
         """A completed session that is still awaiting funds is not money received."""
@@ -145,9 +146,14 @@ class TestEventExtraction:
         event["data"]["object"].pop("client_reference_id", None)
         assert extract_payment_from_event(event) is None
 
-    def test_client_reference_id_is_used_as_a_fallback(self):
+    def test_client_reference_id_alone_is_not_ours(self):
+        """Any other shop on the Stripe account may put its own order number there."""
         event = self._session_event(metadata={}, client_reference_id="7")
-        assert extract_payment_from_event(event)["invoice_id"] == 7
+        assert extract_payment_from_event(event) is None
+
+    def test_another_apps_invoice_id_is_not_ours(self):
+        event = self._session_event(metadata={"invoice_id": "7"})
+        assert extract_payment_from_event(event) is None
 
     def test_zero_decimal_currency_is_not_divided(self):
         details = extract_payment_from_event(self._session_event(currency="jpy", amount_total=5000))

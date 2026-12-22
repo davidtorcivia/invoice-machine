@@ -156,7 +156,10 @@ async def create_client(
     session: AsyncSession = Depends(get_session),
 ) -> Client:
     """Create new client."""
-    return await ClientService.create_client(session, **client_data.model_dump())
+    try:
+        return await ClientService.create_client(session, **client_data.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
 @router.get("/{client_id}", response_model=ClientSchema)
@@ -182,9 +185,12 @@ async def update_client(
     session: AsyncSession = Depends(get_session),
 ) -> Client:
     """Update client."""
-    client = await ClientService.update_client(
-        session, client_id, **updates.model_dump(exclude_unset=True)
-    )
+    try:
+        client = await ClientService.update_client(
+            session, client_id, **updates.model_dump(exclude_unset=True)
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
     if not client:
         raise HTTPException(status_code=404, detail="Client not found")
     return client

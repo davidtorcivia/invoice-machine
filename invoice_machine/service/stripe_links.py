@@ -18,15 +18,22 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
+import secrets
 import time
+from datetime import UTC, date, datetime
 from decimal import Decimal
+from urllib.parse import urlparse
 
 import httpx
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from invoice_machine.config import get_settings
 from invoice_machine.database import BusinessProfile, Invoice
 from invoice_machine.service.common import currency_exponent
+from invoice_machine.service.reminders import business_now, business_zone
 from invoice_machine.utils import utc_now
 
 logger = logging.getLogger(__name__)
@@ -130,7 +137,108 @@ def pay_page_url(base_url: str, token: str) -> str:
     return f"{base_url.rstrip('/')}/pay/{token}"
 
 
-async def create_payment_link(profile: BusinessProfile, invoice: Invoice, base_url: str) -> dict:
+def _pay_link_base_url(profile: BusinessProfile, invoice: Invoice) -> str:
+    """The base URL for this invoice's pay link, or ValueError saying why it has none."""
+    if invoice.document_type == "quote":
+        # A quote is a proposal, not a bill; the checkout flow, PDF and email all
+        # treat it that way already. Refuse here rather than collect money that
+        # has no receivable to settle.
+        raise ValueError("Quotes cannot have payment links. Convert the quote to an invoice first.")
+    if invoice.status == "cancelled":
+        # The webhook refuses payments on cancelled invoices, so the money would
+        # arrive with nothing recording it.
+        raise ValueError("Cancelled invoices cannot be paid online.")
+    if not profile.payments_enabled:
+        raise ValueError("Online payments are not enabled. Configure them in settings.")
+    if (profile.payments_provider or "stripe") != "stripe":
+        raise ValueError(f"Unsupported payment provider: {profile.payments_provider}")
+    if invoice.amount_due <= 0:
+        raise ValueError("Invoice has no outstanding balance")
+
+    base_url = (profile.app_base_url or get_settings().app_base_url or "").rstrip("/")
+    if not base_url.startswith(("https://", "http://")):
+        raise ValueError(
+            "Set the app base URL in settings first: the link points back to this app."
+        )
+    return base_url
+
+
+def _is_loopback_url(url: str) -> bool:
+    """Whether the URL works only on the machine the app runs on."""
+    host = urlparse(url).hostname or ""
+    if not host or host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return address.is_loopback or address.is_unspecified
+
+
+async def _store_pay_link(session: AsyncSession, invoice: Invoice, base_url: str) -> str:
+    """Save the invoice's permanent link, keeping its token when only the base URL moved."""
+    if not invoice.payment_link_id:
+        invoice.payment_link_id = secrets.token_urlsafe(24)
+    url = pay_page_url(base_url, invoice.payment_link_id)
+    if invoice.payment_link_url != url:
+        invoice.payment_link_url = url
+        invoice.payment_link_created_at = utc_now()
+    # Bumps updated_at when the link is new, so the next PDF render prints it.
+    await session.commit()
+    return url
+
+
+async def ensure_payment_link(
+    session: AsyncSession, profile: BusinessProfile, invoice: Invoice
+) -> str | None:
+    """Give an invoice about to be emailed its pay link; None when it cannot have one.
+
+    Stripe is not called: the pay page opens a checkout when the client clicks, and
+    an outage there must not stop the invoice going out. A loopback base URL is the
+    unconfigured default, and a link to it would be dead in the client's inbox.
+    """
+    try:
+        base_url = _pay_link_base_url(profile, invoice)
+    except ValueError:
+        return None
+    if _is_loopback_url(base_url):
+        return None
+    return await _store_pay_link(session, invoice, base_url)
+
+
+async def create_invoice_payment_link(
+    session: AsyncSession, profile: BusinessProfile, invoice: Invoice
+) -> str:
+    """Create the pay link on request, checking with Stripe that it will work.
+
+    Raises ValueError when the invoice cannot have a link and StripeError when
+    Stripe refuses the checkout.
+    """
+    base_url = _pay_link_base_url(profile, invoice)
+    if not invoice.payment_link_id:
+        invoice.payment_link_id = secrets.token_urlsafe(24)
+    # One session now so a Stripe misconfiguration shows up here, not to the client.
+    await create_payment_link(profile, invoice, base_url)
+    return await _store_pay_link(session, invoice, base_url)
+
+
+def _checkout_email(address: str | None) -> str | None:
+    """The first address in Stripe's form: it takes one and rejects a malformed value."""
+    from invoice_machine.email import sanitize_recipients
+
+    try:
+        return sanitize_recipients(address or "").split(", ")[0]
+    except ValueError:
+        return None
+
+
+async def create_payment_link(
+    profile: BusinessProfile,
+    invoice: Invoice,
+    base_url: str,
+    *,
+    customer_email: str | None = None,
+) -> dict:
     """Create a Stripe Checkout Session for an invoice's outstanding balance.
 
     Stripe returns the client to the invoice's pay page afterwards, which needs
@@ -148,6 +256,11 @@ async def create_payment_link(profile: BusinessProfile, invoice: Invoice, base_u
         raise StripeError("Invoice has no outstanding balance to collect.")
 
     currency = (invoice.currency_code or "USD").lower()
+    try:
+        unit_amount = to_stripe_amount(amount_due, invoice.currency_code)
+    except ValueError as exc:
+        # Fractional yen, say. Callers report a StripeError; a ValueError is a 500.
+        raise StripeError(f"This balance cannot be charged: {exc}") from exc
     doc_label = "Quote" if invoice.document_type == "quote" else "Invoice"
     product_name = f"{doc_label} {invoice.invoice_number}"
 
@@ -161,9 +274,7 @@ async def create_payment_link(profile: BusinessProfile, invoice: Invoice, base_u
         "client_reference_id": str(invoice.id),
         "line_items[0][quantity]": "1",
         "line_items[0][price_data][currency]": currency,
-        "line_items[0][price_data][unit_amount]": str(
-            to_stripe_amount(amount_due, invoice.currency_code)
-        ),
+        "line_items[0][price_data][unit_amount]": str(unit_amount),
         "line_items[0][price_data][product_data][name]": product_name,
         # Echoed back on the webhook so the payment can be matched to the invoice
         # without trusting client-controlled fields.
@@ -172,8 +283,8 @@ async def create_payment_link(profile: BusinessProfile, invoice: Invoice, base_u
         "payment_intent_data[metadata][invoice_id]": str(invoice.id),
         "integration_identifier": "invoice-machine",
     }
-    if invoice.client_email:
-        form["customer_email"] = invoice.client_email
+    if email := _checkout_email(customer_email or invoice.client_email):
+        form["customer_email"] = email
     # Stripe rejects a reused idempotency key whose parameters differ, so the key
     # covers every parameter. The hour bucket bounds a replay: Stripe keeps keys
     # at least a day and sessions expire after one, so a replayed session is at
@@ -298,9 +409,12 @@ def extract_payment_from_event(event: dict) -> dict | None:
     if session.get("payment_status") not in ("paid", "no_payment_required"):
         return None
 
+    # The webhook sees every checkout on the Stripe account. This app has always
+    # sent both keys; another shop's client_reference_id is just a number that can
+    # match one of our invoices.
     metadata = session.get("metadata") or {}
-    raw_invoice_id = metadata.get("invoice_id") or session.get("client_reference_id")
-    if raw_invoice_id is None:
+    raw_invoice_id = metadata.get("invoice_id")
+    if raw_invoice_id is None or not metadata.get("invoice_number"):
         return None
     try:
         invoice_id = int(raw_invoice_id)
@@ -316,8 +430,25 @@ def extract_payment_from_event(event: dict) -> dict | None:
         "invoice_id": invoice_id,
         "amount": from_stripe_amount(int(amount_total), currency),
         "currency_code": currency,
-        # Stripe guarantees event ids are unique; used for idempotency.
-        "external_id": event.get("id"),
+        # The idempotency key. Stripe can emit two events for one checkout, so the
+        # event id would let the same money be recorded twice.
+        "external_id": session.get("id") or event.get("id"),
+        "event_id": event.get("id"),
         "session_id": session.get("id"),
-        "payment_date": utc_now().date(),
+        # The event's own time, not the session's: a delayed method is paid later.
+        "created": event.get("created"),
     }
+
+
+def event_payment_date(created: object, profile: BusinessProfile | None) -> date:
+    """The business's local date for an event's unix time; today when it is unusable.
+
+    Not the processing time: Stripe retries for days, and a UTC date books an evening
+    payment on December 31 into the next tax year.
+    """
+    if isinstance(created, int) and created > 0:
+        try:
+            return datetime.fromtimestamp(created, UTC).astimezone(business_zone(profile)).date()
+        except (OverflowError, OSError, ValueError):
+            pass
+    return business_now(profile).date()

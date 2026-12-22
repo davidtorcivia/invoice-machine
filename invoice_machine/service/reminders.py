@@ -11,12 +11,16 @@ from __future__ import annotations
 import json
 import logging
 from datetime import date
+from typing import TYPE_CHECKING
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from invoice_machine.database import BusinessProfile, Invoice
-from invoice_machine.utils import utc_now
+from invoice_machine.utils import ensure_utc, utc_now
+
+if TYPE_CHECKING:
+    from zoneinfo import ZoneInfo
 
 logger = logging.getLogger(__name__)
 
@@ -41,18 +45,22 @@ def validate_timezone(name: str) -> str:
     return candidate
 
 
-def business_now(profile: BusinessProfile | None):
-    """Current time in the business's configured timezone."""
+def business_zone(profile: BusinessProfile | None) -> ZoneInfo:
+    """The business's configured timezone."""
     from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
     name = (profile.business_timezone if profile else None) or "UTC"
     try:
-        zone = ZoneInfo(name)
+        return ZoneInfo(name)
     except (ZoneInfoNotFoundError, ValueError, KeyError):
         # A bad stored value must not stop reminders going out.
         logger.warning("Unknown business timezone %r; falling back to UTC", name)
-        zone = ZoneInfo("UTC")
-    return utc_now().astimezone(zone)
+        return ZoneInfo("UTC")
+
+
+def business_now(profile: BusinessProfile | None):
+    """Current time in the business's configured timezone."""
+    return utc_now().astimezone(business_zone(profile))
 
 
 async def business_today(session: AsyncSession) -> date:
@@ -65,8 +73,7 @@ DEFAULT_REMINDER_BODY = """Dear {client_name},
 
 This is a friendly reminder about {document_type_lower} {invoice_number}, {due_status}.
 
-Amount outstanding: {amount_due}
-Due date: {due_date}
+{payment_summary}
 
 If you have already sent payment, please disregard this message.
 
@@ -110,13 +117,13 @@ def build_reminder_content(
     days_relative: int,
 ) -> tuple[str, str]:
     """Expand the reminder subject/body templates for an invoice."""
-    from invoice_machine.email import expand_template
+    from invoice_machine.email import expand_subject, expand_template
     from invoice_machine.service.common import format_currency
 
     subject_template = profile.reminder_subject_template or DEFAULT_REMINDER_SUBJECT
     body_template = profile.reminder_body_template or DEFAULT_REMINDER_BODY
 
-    subject = expand_template(subject_template, invoice, profile)
+    subject = expand_subject(subject_template, invoice, profile)
     body = expand_template(body_template, invoice, profile)
 
     # Reminder-only placeholders, applied after the shared invoice expansion.
@@ -132,7 +139,17 @@ def build_reminder_content(
     return subject, body
 
 
-def due_offsets_for(invoice: Invoice, offsets: list[int], today: date) -> list[int]:
+def _sent_date(invoice: Invoice, profile: BusinessProfile | None) -> date:
+    """The local date the client first got the invoice, or its issue date if unknown."""
+    first_sent_at = ensure_utc(invoice.first_sent_at)
+    if first_sent_at is None:
+        return invoice.issue_date
+    return first_sent_at.astimezone(business_zone(profile)).date()
+
+
+def due_offsets_for(
+    invoice: Invoice, offsets: list[int], today: date, sent_on: date | None = None
+) -> list[int]:
     """Offsets that have come due for this invoice and not yet been sent.
 
     Every passed-but-unsent offset is returned, newest last. Only the last one is
@@ -141,14 +158,23 @@ def due_offsets_for(invoice: Invoice, offsets: list[int], today: date) -> list[i
     reminders are switched on for an already-overdue invoice: the client should
     get one current chase, not four at once — and not the stale backlog dripped
     out in reverse over the following days.
+
+    An offset dated on or before ``sent_on`` (the issue date by default) had already
+    passed when the client got the invoice, so it is skipped: an invoice due on
+    receipt would otherwise be followed by a reminder the same day.
     """
     if not invoice.due_date:
         return []
 
     already_sent = set(invoice.reminders_sent_list)
     days_relative = (today - invoice.due_date).days
+    sent_relative = ((sent_on or invoice.issue_date) - invoice.due_date).days
 
-    return [offset for offset in offsets if offset not in already_sent and offset <= days_relative]
+    return [
+        offset
+        for offset in offsets
+        if offset not in already_sent and sent_relative < offset <= days_relative
+    ]
 
 
 async def _mark_reminders_sent(session: AsyncSession, invoice: Invoice, offsets: list[int]) -> None:
@@ -169,6 +195,72 @@ async def _mark_reminders_sent(session: AsyncSession, invoice: Invoice, offsets:
     session.expire(invoice)
 
 
+async def _send_reminder(
+    session: AsyncSession,
+    invoice: Invoice,
+    profile: BusinessProfile,
+    today: date,
+    *,
+    covers: list[int],
+    offset: int | None = None,
+) -> dict:
+    """Email one reminder and, once it is delivered, record the offsets it covers."""
+    from invoice_machine.service.email import send_invoice_email
+    from invoice_machine.service.stripe_links import ensure_payment_link
+
+    assert invoice.due_date is not None
+    # The body is expanded here rather than by the sender, so the link must exist now.
+    await ensure_payment_link(session, profile, invoice)
+    subject, body = build_reminder_content(invoice, profile, (today - invoice.due_date).days)
+    result = await send_invoice_email(
+        session,
+        invoice.id,
+        subject=subject,
+        body=body,
+        source="reminder",
+        reminder_offset=offset,
+    )
+    if result.get("success"):
+        # Record the offsets only on a confirmed send, so a transient SMTP
+        # failure retries tomorrow instead of being silently swallowed.
+        await _mark_reminders_sent(session, invoice, covers)
+    return result
+
+
+async def send_reminder_now(session: AsyncSession, invoice_id: int) -> dict:
+    """Chase one invoice on request, whatever the schedule says.
+
+    Returns the same result dict as ``send_invoice_email``. Every offset already
+    reached is marked as sent, so the sweep does not chase the client again today.
+    """
+    invoice = await session.get(Invoice, invoice_id)
+    if invoice is None or invoice.deleted_at is not None:
+        return {"success": False, "error": f"Invoice {invoice_id} not found", "not_found": True}
+    if invoice.document_type != "invoice":
+        return {"success": False, "error": "Reminders are for invoices, not quotes."}
+    if invoice.amount_due <= 0:
+        return {"success": False, "error": "Invoice has no outstanding balance"}
+    if invoice.status not in REMINDABLE_STATUSES:
+        return {
+            "success": False,
+            "error": f"Only sent or overdue invoices get reminders; this one is {invoice.status}.",
+        }
+    if invoice.due_date is None:
+        return {"success": False, "error": "Invoice has no due date"}
+
+    profile = await BusinessProfile.get_or_create(session)
+    today = business_now(profile).date()
+    days_relative = (today - invoice.due_date).days
+    offsets = profile.reminder_offsets_list or list(DEFAULT_REMINDER_OFFSETS)
+    return await _send_reminder(
+        session,
+        invoice,
+        profile,
+        today,
+        covers=[offset for offset in offsets if offset <= days_relative],
+    )
+
+
 async def send_due_reminders(session: AsyncSession, today: date | None = None) -> list[dict]:
     """Send every reminder that is due today. Returns one result dict per attempt.
 
@@ -176,7 +268,7 @@ async def send_due_reminders(session: AsyncSession, today: date | None = None) -
     misjudge how overdue an invoice is by a day for anyone far enough from UTC.
     """
     from invoice_machine.service.common import run_per_row
-    from invoice_machine.service.email import send_invoice_email
+    from invoice_machine.service.email import invoice_recipient
 
     maybe_profile = await BusinessProfile.get(session)
     today = today or business_now(maybe_profile).date()
@@ -216,11 +308,11 @@ async def send_due_reminders(session: AsyncSession, today: date | None = None) -
         pending.clear()
         if invoice.due_date is None or invoice.amount_due <= 0:
             return
-        if not (invoice.client_email or "").strip():
-            return
 
-        due_offsets = due_offsets_for(invoice, offsets, today)
+        due_offsets = due_offsets_for(invoice, offsets, today, _sent_date(invoice, profile))
         if not due_offsets:
+            return
+        if not await invoice_recipient(session, invoice):
             return
 
         # Send only the most recent offset; the earlier ones have been overtaken
@@ -231,13 +323,9 @@ async def send_due_reminders(session: AsyncSession, today: date | None = None) -
         invoice_id = invoice.id
         pending.update(invoice_number=invoice.invoice_number, offset=offset)
 
-        subject, body = build_reminder_content(invoice, profile, days_relative)
-        result = await send_invoice_email(session, invoice_id, subject=subject, body=body)
-
-        if result.get("success"):
-            # Record the offsets only on a confirmed send, so a transient SMTP
-            # failure retries tomorrow instead of being silently swallowed.
-            await _mark_reminders_sent(session, invoice, [offset, *superseded])
+        result = await _send_reminder(
+            session, invoice, profile, today, covers=[offset, *superseded], offset=offset
+        )
 
         results.append(
             {

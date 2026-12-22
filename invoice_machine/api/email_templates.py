@@ -74,9 +74,17 @@ async def preview_invoice_email(
     data: EmailPreviewRequest,
     session: AsyncSession = Depends(get_session),
 ) -> EmailPreviewResponse:
-    """Preview email content for an invoice with template expansion."""
+    """Preview email content for an invoice with template expansion.
+
+    With no template overrides this fills the send dialog, whose text is sent as
+    shown, so the invoice gets its pay link here.
+    """
     preview = await email_service.preview_invoice_email(
-        session, invoice_id, data.subject_template, data.body_template
+        session,
+        invoice_id,
+        data.subject_template,
+        data.body_template,
+        create_link=data.subject_template is None and data.body_template is None,
     )
     if preview is None:
         raise HTTPException(status_code=404, detail="Invoice not found")

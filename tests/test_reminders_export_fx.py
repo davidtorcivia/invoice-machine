@@ -43,6 +43,7 @@ class TestReminderSchedule:
     async def test_offset_fires_on_its_day(self, db_session, business_profile, client_record):
         invoice = await InvoiceService.create_invoice(db_session, client_id=client_record.id)
         today = utc_now().date()
+        invoice.issue_date = today - timedelta(days=37)
         invoice.due_date = today - timedelta(days=7)
 
         # -3 and 1 have also passed but are superseded by 7.
@@ -60,12 +61,30 @@ class TestReminderSchedule:
         assert due_offsets_for(invoice, [-3, 1, 7, 14], today) == []
 
     @pytest.mark.asyncio
+    async def test_offsets_already_past_when_the_client_got_it_are_skipped(
+        self, db_session, business_profile, client_record
+    ):
+        """An invoice due on receipt must not be chased on the day it is sent."""
+        invoice = await InvoiceService.create_invoice(db_session, client_id=client_record.id)
+        sent = invoice.issue_date
+        invoice.due_date = sent
+
+        assert due_offsets_for(invoice, [-3, 0, 1], sent, sent) == []
+        assert due_offsets_for(invoice, [-3, 0, 1], sent + timedelta(days=1), sent) == [1]
+        # Emailed late: what passed before then was never a missed reminder.
+        late = sent + timedelta(days=10)
+        assert due_offsets_for(invoice, [-3, 1, 7, 14], late, late) == []
+        # No email on record: the issue date stands in.
+        assert due_offsets_for(invoice, [-3, 0], sent) == []
+
+    @pytest.mark.asyncio
     async def test_enabling_reminders_late_sends_only_the_latest(
         self, db_session, business_profile, client_record
     ):
         """Turning reminders on for an old invoice must not send a burst of four."""
         invoice = await InvoiceService.create_invoice(db_session, client_id=client_record.id)
         today = utc_now().date()
+        invoice.issue_date = today - timedelta(days=120)
         invoice.due_date = today - timedelta(days=90)
 
         assert due_offsets_for(invoice, [-3, 1, 7, 14], today) == [-3, 1, 7, 14]
@@ -96,6 +115,7 @@ class TestReminderSending:
         await InvoiceService.update_invoice(db_session, invoice.id, status="sent")
         await db_session.refresh(invoice)
         invoice.due_date = utc_now().date() - timedelta(days=days_overdue)
+        invoice.issue_date = invoice.due_date - timedelta(days=30)
         invoice.client_email = "client@example.com"
         await db_session.commit()
         return invoice
@@ -444,6 +464,7 @@ class TestSupersededReminders:
         await InvoiceService.update_invoice(db_session, invoice.id, status="sent")
         await db_session.refresh(invoice)
         invoice.due_date = utc_now().date() - timedelta(days=90)
+        invoice.issue_date = invoice.due_date - timedelta(days=30)
         invoice.client_email = "client@example.com"
         await db_session.commit()
 
@@ -510,6 +531,7 @@ class TestReminderTimezone:
 
         invoice = await InvoiceService.create_invoice(db_session, client_id=client_record.id)
         local_today = business_now(business_profile).date()
+        invoice.issue_date = local_today - timedelta(days=30)
         invoice.due_date = local_today
 
         # Offset 0 is "on the due date"; offset 1 has not arrived yet.

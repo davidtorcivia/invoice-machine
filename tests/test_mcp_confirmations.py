@@ -132,3 +132,24 @@ async def test_read_only_tool_is_never_gated(invoice):
 
     assert seen == [], "a read-only tool must not prompt"
     assert not result.is_error
+
+
+@pytest.mark.asyncio
+async def test_send_reminder_asks_and_names_the_current_address(invoice, monkeypatch):
+    """The client's corrected address, not the one copied onto the invoice."""
+    sent = []
+
+    async def fake_send(session, invoice_id):
+        sent.append(invoice_id)
+        return {"success": True}
+
+    monkeypatch.setattr("invoice_machine.mcp.email_tools.send_reminder_now", fake_send)
+    await client_tools.update_client(client_id=invoice["client_id"], email="new@acme.test")
+    seen, callback = _asked_and_answer(False)
+
+    async with Client(_server(), elicitation_callback=callback) as client:
+        result = await client.call_tool("send_invoice_reminder", {"invoice_id": invoice["id"]})
+
+    assert "new@acme.test" in seen[0]
+    assert result.is_error
+    assert sent == []

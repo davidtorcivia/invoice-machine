@@ -4,7 +4,7 @@ import hashlib
 import hmac
 import json
 import time
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -22,17 +22,26 @@ def sign(body: bytes, *, timestamp: int | None = None, secret: str = WEBHOOK_SEC
     return {"Stripe-Signature": f"t={timestamp},v1={signature}"}
 
 
-def checkout_event(invoice_id: int, *, event_id: str, currency: str = "usd", amount: int = 10000):
+def checkout_event(
+    invoice_id: int,
+    *,
+    event_id: str,
+    currency: str = "usd",
+    amount: int = 10000,
+    created: int | None = None,
+    event_type: str = "checkout.session.completed",
+):
     return {
         "id": event_id,
-        "type": "checkout.session.completed",
+        "type": event_type,
+        "created": created if created is not None else int(time.time()),
         "data": {
             "object": {
                 "id": "cs_test_1",
                 "payment_status": "paid",
                 "currency": currency,
                 "amount_total": amount,
-                "metadata": {"invoice_id": str(invoice_id)},
+                "metadata": {"invoice_id": str(invoice_id), "invoice_number": "WH-1"},
             }
         },
     }
@@ -87,7 +96,7 @@ async def test_valid_event_records_a_payment(test_client, paid_invoice_id):
     assert response.status_code == 200
     assert response.json()["handled"] is True
     async with db.async_session_maker() as session:
-        payment = await PaymentService.find_by_external_id(session, "stripe", "evt_1")
+        payment = await PaymentService.find_by_external_id(session, "stripe", "cs_test_1")
         assert payment is not None
         assert payment.amount == Decimal("100.00")
 
@@ -105,6 +114,89 @@ async def test_replayed_event_id_is_a_duplicate_no_op(test_client, paid_invoice_
     async with db.async_session_maker() as session:
         payments = await PaymentService.list_payments(session, invoice_id=paid_invoice_id)
         assert len(payments) == 1
+
+
+@pytest.mark.asyncio
+async def test_two_events_for_one_checkout_record_one_payment(test_client, paid_invoice_id):
+    """Stripe can send completed and async_payment_succeeded, with different ids."""
+    import invoice_machine.database as db
+    from invoice_machine.service.payments import PaymentService
+
+    await post_event(test_client, checkout_event(paid_invoice_id, event_id="evt_a"))
+    second = await post_event(
+        test_client,
+        checkout_event(
+            paid_invoice_id,
+            event_id="evt_b",
+            event_type="checkout.session.async_payment_succeeded",
+        ),
+    )
+
+    assert second.json()["duplicate"] is True
+    async with db.async_session_maker() as session:
+        payments = await PaymentService.list_payments(session, invoice_id=paid_invoice_id)
+        assert len(payments) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("event_id", ["evt_old", "evt_new"])
+async def test_a_payment_recorded_before_the_upgrade_is_still_a_duplicate(
+    test_client, paid_invoice_id, event_id
+):
+    """Older rows hold the event id in external_id and the session id in reference."""
+    import invoice_machine.database as db
+    from invoice_machine.service.payments import PaymentService
+
+    async with db.async_session_maker() as session:
+        await PaymentService.record_payment(
+            session,
+            paid_invoice_id,
+            amount="100.00",
+            provider="stripe",
+            external_id="evt_old",
+            reference="cs_test_1",
+        )
+
+    response = await post_event(test_client, checkout_event(paid_invoice_id, event_id=event_id))
+
+    assert response.json()["duplicate"] is True
+
+
+@pytest.mark.asyncio
+async def test_payment_date_is_the_events_own_time_in_the_business_timezone(
+    test_client, paid_invoice_id
+):
+    """A new year's eve payment must not land in the next tax year."""
+    import invoice_machine.database as db
+    from invoice_machine.database import BusinessProfile
+    from invoice_machine.service.payments import PaymentService
+
+    async with db.async_session_maker() as session:
+        profile = await BusinessProfile.get(session)
+        profile.business_timezone = "America/Los_Angeles"
+        await session.commit()
+
+    # 20:30 on December 31 in Los Angeles, already January 1 in UTC.
+    created = int(datetime(2026, 1, 1, 4, 30, tzinfo=UTC).timestamp())
+    await post_event(
+        test_client, checkout_event(paid_invoice_id, event_id="evt_nye", created=created)
+    )
+
+    async with db.async_session_maker() as session:
+        (payment,) = await PaymentService.list_payments(session, invoice_id=paid_invoice_id)
+        assert payment.payment_date == date(2025, 12, 31)
+
+
+@pytest.mark.asyncio
+async def test_another_apps_checkout_is_ignored(test_client, paid_invoice_id):
+    """client_reference_id "1" from a shop on the same account is not our invoice 1."""
+    event = checkout_event(paid_invoice_id, event_id="evt_shop")
+    event["data"]["object"]["metadata"] = {}
+    event["data"]["object"]["client_reference_id"] = str(paid_invoice_id)
+
+    response = await post_event(test_client, event)
+
+    assert response.json()["reason"] == "event not actionable"
 
 
 @pytest.mark.asyncio

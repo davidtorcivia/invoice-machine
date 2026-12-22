@@ -15,7 +15,9 @@ from invoice_machine.email import (
     EmailService,
     _sanitize_email,
     _sanitize_header,
+    expand_subject,
     expand_template,
+    sanitize_recipients,
 )
 
 
@@ -51,6 +53,34 @@ class TestSanitizeEmail:
 
         with pytest.raises(ValueError, match="Invalid email address format"):
             _sanitize_email("user@")
+
+
+class TestRecipients:
+    """Addresses people really have, and the lists they really type."""
+
+    def test_apostrophe_is_allowed(self):
+        assert _sanitize_email("m.o'brien@example.ie") == "m.o'brien@example.ie"
+
+    def test_international_domain_is_encoded(self):
+        assert _sanitize_email("info@müller.de") == "info@xn--mller-kva.de"
+
+    @pytest.mark.parametrize("address", ["info@straße.de", "a@.com", "a@b..com", "a@b"])
+    def test_a_domain_that_would_misdeliver_is_refused(self, address):
+        """The stdlib codec turns straße.de into strasse.de, which is someone else."""
+        with pytest.raises(ValueError, match="Invalid email address format"):
+            _sanitize_email(address)
+
+    def test_a_list_is_split_and_deduplicated(self):
+        assert (
+            sanitize_recipients("ap@acme.com; jane@acme.com, ap@acme.com")
+            == "ap@acme.com, jane@acme.com"
+        )
+
+    def test_one_bad_address_refuses_the_list(self):
+        with pytest.raises(ValueError, match="nope"):
+            sanitize_recipients("ap@acme.com, nope")
+        with pytest.raises(ValueError, match="newline"):
+            sanitize_recipients("ap@acme.com, x@acme.com\nBcc: evil@evil.example")
 
 
 class TestSanitizeHeader:
@@ -187,6 +217,53 @@ class TestExpandTemplate:
 
         result = expand_template("{line_items}", mock_invoice, mock_profile)
         assert result == "services rendered"
+
+    def test_long_line_items_are_cut(self, mock_invoice, mock_profile):
+        mock_invoice.items = [MagicMock(description="long words " * 200)]
+        result = expand_template("{line_items}", mock_invoice, mock_profile)
+        assert len(result) <= 500
+        assert result.endswith("...")
+
+    def test_a_multi_line_description_makes_a_one_line_subject(self, mock_invoice, mock_profile):
+        """The header check refuses newlines, so this invoice could never be emailed."""
+        mock_invoice.items = [MagicMock(description="Design\nPhase 1\r\nPhase 2")]
+        subject = expand_subject("For {line_items}", mock_invoice, mock_profile)
+        assert subject == "For Design Phase 1 Phase 2"
+        assert _sanitize_header(subject) == subject
+
+    def test_payment_summary_says_what_applies(self, mock_invoice, mock_profile):
+        mock_invoice.status = "sent"
+        mock_profile.payments_enabled = 1
+
+        def summary():
+            return expand_template("{payment_summary}", mock_invoice, mock_profile)
+
+        assert summary() == "Amount due: $1,000.00\nDue Date: February 15, 2025"
+
+        mock_invoice.payment_link_url = "https://inv.example/pay/t"
+        mock_invoice.amount_paid = Decimal("400.00")
+        mock_invoice.amount_due = Decimal("600.00")
+        assert summary() == (
+            "Amount due: $600.00 of $1,000.00\n"
+            "Due Date: February 15, 2025\n"
+            "Pay online: https://inv.example/pay/t"
+        )
+
+        # Turned off since: the link no longer works.
+        mock_profile.payments_enabled = 0
+        assert "Pay online" not in summary()
+        mock_profile.payments_enabled = 1
+
+        mock_invoice.amount_paid = Decimal("1000.00")
+        mock_invoice.amount_due = Decimal("0.00")
+        assert summary() == "Paid in full: $1,000.00"
+
+        mock_invoice.status = "cancelled"
+        assert "No payment is due" in summary()
+
+        mock_invoice.status = "sent"
+        mock_invoice.document_type = "quote"
+        assert summary() == "Amount: $1,000.00\nValid until: February 15, 2025"
 
     def test_expand_missing_due_date(self, mock_invoice, mock_profile):
         mock_invoice.due_date = None
@@ -599,6 +676,28 @@ class TestFromHeaderConstruction:
         addresses = [addr for _name, addr in getaddresses([msg["From"]]) if addr]
         assert addresses == ["billing@example.com"]
 
+    def test_message_has_a_date_and_an_id_on_the_senders_domain(self):
+        from email.utils import parsedate_to_datetime
+
+        msg = self._capture_message(self._service_with_from_name("Acme"))
+        assert parsedate_to_datetime(msg["Date"]).tzinfo is not None
+        assert msg["Message-ID"].endswith("@example.com>")
+
+    @pytest.mark.parametrize("implicit_tls", [False, True])
+    def test_every_connection_has_a_timeout(self, implicit_tls):
+        """smtplib waits forever by default on a server that says nothing."""
+        service = self._service_with_from_name("Acme")
+        service.profile.smtp_port = 465 if implicit_tls else 587
+        service.profile.smtp_use_tls = 1
+        name = "SMTP_SSL" if implicit_tls else "SMTP"
+        with (
+            patch("invoice_machine.email._validate_smtp_target"),
+            patch(f"invoice_machine.email.smtplib.{name}") as smtp,
+        ):
+            smtp.return_value.send_message.return_value = {}
+            service._send_email_sync("client@example.com", "Subject", "Body")
+        assert smtp.call_args.kwargs["timeout"] > 0
+
     def test_plain_display_name_is_preserved(self):
         service = self._service_with_from_name("Acme Billing")
         msg = self._capture_message(service)
@@ -682,3 +781,266 @@ class TestSendInvoiceEmailFlow:
         assert "status_updated" not in result
         await db_session.refresh(invoice_with_client)
         assert invoice_with_client.status == "draft"
+
+
+class TestDeliveryRecord:
+    """Every outcome of the one delivery path is written to the invoice's history."""
+
+    @pytest.fixture
+    def smtp(self, monkeypatch, business_profile):
+        """Real EmailService with rendering and the mail server stubbed out."""
+        from types import SimpleNamespace
+
+        state = SimpleNamespace(sent=[], rendered=[], error=None)
+
+        async def render(session, invoice):
+            state.rendered.append(invoice.payment_link_url)
+            invoice.pdf_path = "x.pdf"
+
+        def deliver(self, to_email, subject, body, *args, **kwargs):
+            if state.error:
+                raise state.error
+            state.sent.append(SimpleNamespace(to=to_email, subject=subject, body=body))
+            return True
+
+        monkeypatch.setattr("invoice_machine.pdf.generator.store_invoice_pdf", render)
+        monkeypatch.setattr("invoice_machine.email.confined_file", lambda *a, **k: Path(__file__))
+        monkeypatch.setattr(EmailService, "_send_email_sync", deliver)
+        business_profile.smtp_enabled = 1
+        business_profile.smtp_host = "smtp.example.com"
+        business_profile.smtp_from_email = "billing@example.com"
+        return state
+
+    @pytest.mark.asyncio
+    async def test_success_records_the_email_and_first_sent_at_once(
+        self, db_session, business_profile, invoice_with_client, smtp
+    ):
+        from invoice_machine.service.email import send_invoice_email
+        from invoice_machine.service.events import list_events
+
+        invoice_with_client.status = "sent"
+        await db_session.commit()
+        await db_session.refresh(invoice_with_client)
+        updated_at = invoice_with_client.updated_at
+
+        result = await send_invoice_email(db_session, invoice_with_client.id)
+
+        assert result["success"] is True, result
+        (event,) = await list_events(db_session, invoice_with_client.id)
+        assert event["type"] == "emailed"
+        assert event["detail"] == {"recipient": "john@acme.com", "subject": smtp.sent[0].subject}
+        await db_session.refresh(invoice_with_client)
+        first = invoice_with_client.first_sent_at
+        assert first is not None
+        # Bumping it would mark the PDF that was just sent as stale.
+        assert invoice_with_client.updated_at == updated_at
+
+        await send_invoice_email(db_session, invoice_with_client.id)
+        await db_session.refresh(invoice_with_client)
+        assert invoice_with_client.first_sent_at == first
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("cause", ["smtp", "render", "disabled"])
+    async def test_every_failure_is_recorded_once_with_its_source(
+        self, db_session, business_profile, invoice_with_client, smtp, monkeypatch, cause
+    ):
+        from invoice_machine.service.email import send_invoice_email
+        from invoice_machine.service.events import list_events
+
+        if cause == "smtp":
+            smtp.error = OSError("connection refused")
+        elif cause == "disabled":
+            business_profile.smtp_enabled = 0
+        else:
+
+            async def explode(session, invoice):
+                raise RuntimeError("renderer exploded")
+
+            monkeypatch.setattr("invoice_machine.pdf.generator.store_invoice_pdf", explode)
+        await db_session.commit()
+
+        result = await send_invoice_email(db_session, invoice_with_client.id, source="schedule")
+
+        assert result["success"] is False
+        assert result["event_recorded"] is True
+        (event,) = await list_events(db_session, invoice_with_client.id)
+        assert event["type"] == "email_failed"
+        assert event["detail"] == {
+            "error": result["error"],
+            "recipient": "john@acme.com",
+            "source": "schedule",
+        }
+        await db_session.refresh(invoice_with_client)
+        assert invoice_with_client.first_sent_at is None
+
+    @pytest.mark.asyncio
+    async def test_a_corrected_client_address_reaches_issued_invoices(
+        self, db_session, business_profile, client_record, invoice_with_client, smtp
+    ):
+        from invoice_machine.service.email import preview_invoice_email, send_invoice_email
+
+        client_record.email = "corrected@acme.com"
+        await db_session.commit()
+
+        preview = await preview_invoice_email(db_session, invoice_with_client.id)
+        await send_invoice_email(db_session, invoice_with_client.id)
+        await send_invoice_email(db_session, invoice_with_client.id, recipient_email="cfo@acme.com")
+        client_record.email = None
+        await db_session.commit()
+        await send_invoice_email(db_session, invoice_with_client.id)
+
+        assert preview["recipient_email"] == "corrected@acme.com"
+        assert [mail.to for mail in smtp.sent] == [
+            "corrected@acme.com",
+            "cfo@acme.com",
+            invoice_with_client.client_email,
+        ]
+
+    @pytest.mark.asyncio
+    async def test_the_pay_link_exists_before_the_render_without_calling_stripe(
+        self, db_session, business_profile, invoice_with_client, smtp, monkeypatch
+    ):
+        from unittest.mock import AsyncMock
+
+        from invoice_machine.service.email import send_invoice_email
+
+        stripe = AsyncMock()
+        monkeypatch.setattr("invoice_machine.service.stripe_links.create_payment_link", stripe)
+        business_profile.payments_enabled = 1
+        business_profile.app_base_url = "https://inv.example"
+        await db_session.commit()
+
+        await send_invoice_email(db_session, invoice_with_client.id)
+
+        assert smtp.rendered[0].startswith("https://inv.example/pay/")
+        assert f"Pay online: {smtp.rendered[0]}" in smtp.sent[0].body
+        assert stripe.await_count == 0
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("enabled", "base_url"),
+        [(0, "https://inv.example"), (1, "http://localhost:8080"), (1, "http://127.0.0.1")],
+    )
+    async def test_no_link_when_it_would_not_work_for_the_client(
+        self, db_session, business_profile, invoice_with_client, smtp, enabled, base_url
+    ):
+        from invoice_machine.service.email import send_invoice_email
+
+        business_profile.payments_enabled = enabled
+        business_profile.app_base_url = base_url
+        await db_session.commit()
+
+        result = await send_invoice_email(db_session, invoice_with_client.id)
+
+        assert result["success"] is True
+        assert smtp.rendered == [None]
+        assert "Pay online" not in smtp.sent[0].body
+
+    @pytest.mark.asyncio
+    async def test_send_reminder_now_marks_what_has_elapsed(
+        self, db_session, business_profile, invoice_with_client, smtp
+    ):
+        """Works with the schedule off, and stops the sweep chasing again that day."""
+        import json
+        from datetime import timedelta
+
+        from invoice_machine.service.events import list_events
+        from invoice_machine.service.reminders import (
+            business_now,
+            send_due_reminders,
+            send_reminder_now,
+        )
+
+        today = business_now(business_profile).date()
+        invoice_with_client.status = "overdue"
+        invoice_with_client.issue_date = today - timedelta(days=40)
+        invoice_with_client.due_date = today - timedelta(days=8)
+        business_profile.reminder_offsets = json.dumps([-3, 1, 7, 14])
+        await db_session.commit()
+
+        result = await send_reminder_now(db_session, invoice_with_client.id)
+
+        assert result["success"] is True, result
+        assert "8 days overdue" in smtp.sent[0].subject + smtp.sent[0].body
+        await db_session.refresh(invoice_with_client)
+        assert invoice_with_client.reminders_sent_list == [-3, 1, 7]
+        assert [e["type"] for e in await list_events(db_session, invoice_with_client.id)] == [
+            "reminder_sent"
+        ]
+        business_profile.reminders_enabled = 1
+        await db_session.commit()
+        assert await send_due_reminders(db_session) == []
+
+    @pytest.mark.asyncio
+    async def test_the_sweep_records_its_offset(
+        self, db_session, business_profile, invoice_with_client, smtp
+    ):
+        import json
+        from datetime import timedelta
+
+        from invoice_machine.service.events import list_events
+        from invoice_machine.service.reminders import business_now, send_due_reminders
+
+        today = business_now(business_profile).date()
+        invoice_with_client.status = "overdue"
+        invoice_with_client.issue_date = today - timedelta(days=40)
+        invoice_with_client.due_date = today - timedelta(days=8)
+        business_profile.reminder_offsets = json.dumps([1, 7, 14])
+        business_profile.reminders_enabled = 1
+        await db_session.commit()
+        invoice_id = invoice_with_client.id
+
+        results = await send_due_reminders(db_session)
+
+        assert [r["success"] for r in results] == [True], results
+        (event,) = await list_events(db_session, invoice_id)
+        assert event["type"] == "reminder_sent"
+        assert event["detail"]["offset"] == 7
+        assert event["detail"]["recipient"] == "john@acme.com"
+
+    @pytest.mark.asyncio
+    async def test_an_invoice_due_on_receipt_is_not_chased_the_day_it_is_sent(
+        self, db_session, business_profile, invoice_with_client, smtp
+    ):
+        import json
+        from datetime import timedelta
+
+        from invoice_machine.service.email import send_invoice_email
+        from invoice_machine.service.reminders import business_now, send_due_reminders
+
+        today = business_now(business_profile).date()
+        # Drafted and due last week, first emailed today.
+        invoice_with_client.issue_date = today - timedelta(days=9)
+        invoice_with_client.due_date = today - timedelta(days=8)
+        business_profile.reminder_offsets = json.dumps([-3, 1, 7, 14])
+        business_profile.reminders_enabled = 1
+        await db_session.commit()
+        await send_invoice_email(db_session, invoice_with_client.id)
+
+        assert await send_due_reminders(db_session) == []
+        later = await send_due_reminders(db_session, today=today + timedelta(days=6))
+        assert [r["offset"] for r in later] == [14]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("change", "message"),
+        [
+            ({"status": "draft"}, "Only sent or overdue"),
+            ({"status": "cancelled"}, "Only sent or overdue"),
+            ({"document_type": "quote", "status": "sent"}, "not quotes"),
+            ({"due_date": None, "status": "sent"}, "no due date"),
+        ],
+    )
+    async def test_send_reminder_now_refuses_what_cannot_be_chased(
+        self, db_session, business_profile, invoice_with_client, smtp, change, message
+    ):
+        from invoice_machine.service.reminders import send_reminder_now
+
+        for key, value in change.items():
+            setattr(invoice_with_client, key, value)
+        await db_session.commit()
+
+        result = await send_reminder_now(db_session, invoice_with_client.id)
+
+        assert message in result["error"]
+        assert smtp.sent == []
