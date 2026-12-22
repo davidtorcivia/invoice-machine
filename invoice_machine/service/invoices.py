@@ -16,6 +16,7 @@ from invoice_machine.service.common import (
     generate_invoice_number,
     is_auto_invoice_number,
     line_item_total,
+    lock_invoice,
     normalize_line_items,
     normalize_tax_rate,
     normalize_unit_price,
@@ -355,23 +356,6 @@ async def _apply_dates_and_number(
     invoice.reminders_sent = json.dumps(still_sent) if still_sent else None
 
 
-async def _lock_invoice(session: AsyncSession, invoice: Invoice) -> None:
-    """Take SQLite's write lock and re-read the row, keeping the caller's pending edits.
-
-    Two overlapping "mark paid" requests otherwise both read the full balance as due
-    and each record a payment for it.
-    """
-    await session.flush()
-    await session.execute(
-        update(Invoice)
-        .where(Invoice.id == invoice.id)
-        # Changes nothing; updated_at is pinned so onupdate does not mark the PDF stale.
-        .values(amount_paid=Invoice.amount_paid, updated_at=Invoice.updated_at)
-        .execution_options(synchronize_session=False)
-    )
-    await session.refresh(invoice)
-
-
 async def _record_status_change(
     session: AsyncSession, invoice_id: int, previous: str, status: str
 ) -> None:
@@ -383,7 +367,7 @@ async def _record_status_change(
 
 async def apply_status(session: AsyncSession, invoice: Invoice, status: str) -> None:
     """Move an invoice to a status at the owner's request, and log the change."""
-    await _lock_invoice(session, invoice)
+    await lock_invoice(session, invoice)
     previous = invoice.status
     await _transition(session, invoice, status)
     await _record_status_change(session, invoice.id, previous, invoice.status)
@@ -820,7 +804,7 @@ class InvoiceService:
 
         # Before the lock: creating the profile commits, which would release it.
         business = await BusinessProfile.get_or_create(session)
-        await _lock_invoice(session, invoice)
+        await lock_invoice(session, invoice)
 
         replacement = _normalize_replacement_items(invoice, items) if items is not None else None
         original_client_id = invoice.client_id

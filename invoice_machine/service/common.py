@@ -611,3 +611,20 @@ async def run_per_row(
         except Exception as exc:
             await session.rollback()
             await on_error(row_id, exc)
+
+
+async def lock_invoice(session: AsyncSession, invoice: Invoice) -> None:
+    """Take SQLite's write lock and re-read the row, keeping the caller's pending edits.
+
+    Two overlapping "mark paid" requests otherwise both read the full balance as due
+    and each record a payment for it.
+    """
+    await session.flush()
+    await session.execute(
+        update(Invoice)
+        .where(Invoice.id == invoice.id)
+        # Changes nothing; updated_at is pinned so onupdate does not mark the PDF stale.
+        .values(amount_paid=Invoice.amount_paid, updated_at=Invoice.updated_at)
+        .execution_options(synchronize_session=False)
+    )
+    await session.refresh(invoice)
