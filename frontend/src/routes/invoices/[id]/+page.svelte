@@ -5,9 +5,10 @@
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
   import { invoicesApi, paymentsApi } from '#lib/api.js';
-  import { formatCurrency, toast } from '#lib/stores.js';
+  import { formatCurrency, localToday, toast } from '#lib/stores.js';
   import Header from '#lib/components/Header.svelte';
   import ConfirmModal from '#lib/components/ConfirmModal.svelte';
+  import InvoiceActivityCard from '#lib/components/invoices/InvoiceActivityCard.svelte';
   import InvoiceClientCard from '#lib/components/invoices/InvoiceClientCard.svelte';
   import InvoiceConversionLinkCard from '#lib/components/invoices/InvoiceConversionLinkCard.svelte';
   import InvoiceDetailHeader from '#lib/components/invoices/InvoiceDetailHeader.svelte';
@@ -15,6 +16,7 @@
   import InvoiceLineItemsSummaryCard from '#lib/components/invoices/InvoiceLineItemsSummaryCard.svelte';
   import InvoicePayOnlineCard from '#lib/components/invoices/InvoicePayOnlineCard.svelte';
   import InvoicePaymentsCard from '#lib/components/invoices/InvoicePaymentsCard.svelte';
+  import InvoiceReminderSender from '#lib/components/invoices/InvoiceReminderSender.svelte';
   import InvoiceSidebarDetailsCard from '#lib/components/invoices/InvoiceSidebarDetailsCard.svelte';
   import InvoiceStatusBanner from '#lib/components/invoices/InvoiceStatusBanner.svelte';
   import RecordPaymentModal from '#lib/components/invoices/RecordPaymentModal.svelte';
@@ -28,6 +30,8 @@
   let showConvertModal = $state(false);
   let converting = $state(false);
   let emailSender = $state(/** @type {any} */ (null));
+  let reminderSender = $state(/** @type {any} */ (null));
+  let activityCard = $state(/** @type {any} */ (null));
   let payments = $state([]);
   let showRecordPaymentModal = $state(false);
   let savingPayment = $state(false);
@@ -47,6 +51,8 @@
       const data = await invoicesApi.get(invoiceId);
       invoice = data;
       items = data.items || [];
+      // Not there yet on the first load, when the card loads itself.
+      activityCard?.reload();
       await loadPayments();
     } catch (error) {
       toast.error(error.message || 'Failed to load invoice');
@@ -213,6 +219,13 @@
   });
   let isQuote = $derived(invoice?.document_type === 'quote');
   let documentLabel = $derived(isQuote ? 'Quote' : 'Invoice');
+  let canRemind = $derived(
+    !!invoice &&
+      !isQuote &&
+      ['sent', 'overdue'].includes(invoice.status) &&
+      Number(invoice.amount_due) > 0 &&
+      (invoice.is_overdue || (!!invoice.due_date && invoice.due_date <= localToday()))
+  );
 </script>
 
 <Header title={invoice ? `${documentLabel} #${invoice.invoice_number}` : 'Invoice'} />
@@ -231,6 +244,7 @@
       ongeneratepdf={generatePdf}
       ondownloadpdf={downloadPdf}
       onsendemail={() => emailSender?.open()}
+      onsendreminder={canRemind ? () => reminderSender?.open() : undefined}
     />
 
     <div class="invoice-layout">
@@ -263,6 +277,7 @@
         {/if}
 
         <div class="invoice-meta">
+          <InvoiceActivityCard bind:this={activityCard} {invoice} />
           <InvoiceSidebarDetailsCard {invoice} {documentLabel} {isQuote} />
           <InvoiceConversionLinkCard {invoice} />
         </div>
@@ -359,8 +374,10 @@
   bind:this={emailSender}
   {invoiceId}
   {documentLabel}
-  onsent={loadInvoice}
+  onattempt={loadInvoice}
 />
+
+<InvoiceReminderSender bind:this={reminderSender} {invoice} onattempt={loadInvoice} />
 
 <style>
   .page-content {

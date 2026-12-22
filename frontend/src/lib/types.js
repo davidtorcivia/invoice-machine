@@ -118,6 +118,36 @@
  */
 
 /**
+ * One entry of `GET /api/invoices/{id}/events`.
+ *
+ * @typedef {Object} InvoiceEvent
+ * @property {number} id
+ * @property {string} type                     See service/events.py
+ * @property {Record<string, any>} detail      Keys depend on the type
+ * @property {string} created_at               UTC
+ */
+
+/**
+ * One item of `GET /api/analytics/attention`, built in service/attention.py.
+ *
+ * @typedef {Object} AttentionItem
+ * @property {number} invoice_id
+ * @property {string} invoice_number
+ * @property {string} document_type            "invoice" or "quote"
+ * @property {number|null} client_id
+ * @property {string|null} client_name
+ * @property {string|null} recipient_email     Where an email would go now
+ * @property {string} amount                   Decimal string: the balance, or a quote's total
+ * @property {string} amount_formatted
+ * @property {string} currency_code
+ * @property {string} kind
+ * @property {string} action                   The next step
+ * @property {string} reason                   Plain sentence, dates included
+ * @property {string|null} date
+ * @property {number|null} days                Whole days since date
+ */
+
+/**
  * @typedef {Object} RecurringSchedule
  * @property {number} id
  * @property {number} client_id

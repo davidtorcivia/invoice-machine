@@ -223,14 +223,28 @@ export const addDays = (isoDate, days) => {
   return toLocalIsoDate(new Date(year, month - 1, day + days));
 };
 
+/**
+ * A datetime is an instant. The API's are UTC, and SQLite drops the offset, so a bare
+ * one is read as UTC too.
+ *
+ * @param {string} str
+ */
+const parseInstant = (str) => new Date(/(Z|[+-]\d\d:?\d\d)$/i.test(str) ? str : `${str}Z`);
+
+/** An API datetime in the reader's own timezone, such as "Dec 2, 2026, 3:04 PM". */
+export const formatDateTime = (dateStr) => {
+  const date = parseInstant(String(dateStr || ''));
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });
+};
+
 export const formatDate = (dateStr, format = 'short') => {
   if (!dateStr) return '';
   const str = String(dateStr);
   let date;
   if (str.includes('T')) {
-    // A datetime is an instant: show its local day. The API's datetimes are UTC,
-    // and SQLite drops the offset, so a bare one is read as UTC too.
-    date = new Date(/(Z|[+-]\d\d:?\d\d)$/i.test(str) ? str : `${str}Z`);
+    // Show an instant's local day.
+    date = parseInstant(str);
     if (Number.isNaN(date.getTime())) return '';
   } else {
     // A bare date is a calendar day; new Date("YYYY-MM-DD") would parse it as UTC.

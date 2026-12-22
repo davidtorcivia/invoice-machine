@@ -338,6 +338,9 @@ export const invoicesApi = {
 
   /** @param {number | string} id */
   createPaymentLink: (id) => post(`/invoices/${id}/payment-link`),
+
+  /** @param {number | string} id */
+  events: (id) => get(`/invoices/${id}/events`),
 };
 
 // ===== Payments =====
@@ -465,6 +468,9 @@ export const emailApi = {
   /** @param {number | string} invoiceId @param {Record<string, unknown>} [data={}] */
   sendInvoice: (invoiceId, data = {}) => post(`/invoices/${invoiceId}/send-email`, data),
 
+  /** @param {number | string} invoiceId */
+  sendReminder: (invoiceId) => post(`/invoices/${invoiceId}/send-reminder`),
+
   getTemplates: () => get('/settings/email-templates'),
 
   /** @param {Record<string, unknown>} data */
@@ -490,6 +496,8 @@ export const searchApi = {
 
 export const analyticsApi = {
   getDashboardSummary: () => get('/analytics/dashboard'),
+
+  getNeedsAttention: () => get('/analytics/attention'),
 
   /** @param {QueryParams} [params={}] */
   getConsolidated: (params = {}) => get(withQuery('/analytics/consolidated', {

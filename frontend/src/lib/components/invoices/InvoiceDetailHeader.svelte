@@ -5,6 +5,8 @@
     ondownloadpdf?: (detail?: any) => void;
     ongeneratepdf?: (detail?: any) => void;
     onsendemail?: (detail?: any) => void;
+    /** Leave out when a reminder would be refused. */
+    onsendreminder?: () => void;
     invoiceId?: string;
     invoice?: any;
     documentLabel?: string;
@@ -15,7 +17,7 @@
     invoiceId = '',
     invoice = {},
     documentLabel = 'Invoice',
-    generatingPdf = false, ondownloadpdf, ongeneratepdf, onsendemail }: Props = $props();
+    generatingPdf = false, ondownloadpdf, ongeneratepdf, onsendemail, onsendreminder }: Props = $props();
 </script>
 
 <div class="page-header">
@@ -40,6 +42,12 @@
       <Icon name="mail" size="sm" />
       Send Email
     </button>
+    {#if onsendreminder}
+      <button class="btn btn-secondary" onclick={() => onsendreminder()}>
+        <Icon name="clock" size="sm" />
+        Send reminder
+      </button>
+    {/if}
   </div>
 </div>
 

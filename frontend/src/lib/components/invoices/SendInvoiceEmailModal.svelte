@@ -1,6 +1,7 @@
 <script lang="ts">
   import Icon from '#lib/components/Icons.svelte';
   import { focusTrap } from '#lib/focusTrap.js';
+  import { formatDate } from '#lib/stores.js';
 
   interface Props {
     oncancel?: (detail?: any) => void;
@@ -12,6 +13,8 @@
     emailRecipient?: string;
     emailSubject?: string;
     emailBody?: string;
+    /** The latest successful email of this document, if any is on record. */
+    lastSent?: import('#lib/types.js').InvoiceEvent | null;
   }
 
   let {
@@ -19,6 +22,7 @@
     documentLabel = 'Invoice',
     emailLoading = false,
     emailSending = false,
+    lastSent = null,
     emailRecipient = $bindable(''),
     emailSubject = $bindable(''),
     emailBody = $bindable(''), oncancel, onconfirm }: Props = $props();
@@ -50,6 +54,13 @@
         </div>
       {:else}
         <div class="modal-body">
+          {#if lastSent}
+            <p class="already-sent">
+              <Icon name="info" size="sm" />
+              <span>Already sent to {lastSent.detail.recipient} on {formatDate(lastSent.created_at)}.</span>
+            </p>
+          {/if}
+
           <div class="form-group">
             <label for="email-recipient" class="form-label">Recipient Email *</label>
             <input
@@ -86,7 +97,7 @@
               Sending...
             {:else}
               <Icon name="mail" size="sm" />
-              Send Email
+              {lastSent ? 'Send Again' : 'Send Email'}
             {/if}
           </button>
         </div>
@@ -161,6 +172,19 @@
 
   .modal-body {
     padding: var(--space-6);
+  }
+
+  .already-sent {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-2);
+    margin-bottom: var(--space-4);
+    padding: var(--space-3);
+    border-radius: var(--radius-md);
+    background: var(--color-warning-light);
+    color: var(--color-warning-text);
+    font-size: var(--text-base);
+    overflow-wrap: anywhere;
   }
 
   .form-group {
