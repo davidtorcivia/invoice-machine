@@ -96,6 +96,23 @@ export const helpSections = [
 <p>The <strong>Reports</strong> page has an accounts receivable table showing outstanding balances grouped by how far past due they are: not yet due, 1-30 days, 31-60, 61-90, and over 90. Amounts in different currencies are listed separately and never added together.</p>`
   },
   {
+    key: 'clientLinks',
+    title: 'Client Links',
+    icon: 'external',
+    content: `<p>Each invoice and quote can have a private web page for your client. They need no account: they open the link, read the document, download the PDF, and pay or answer the quote.</p>
+<h3>Setup</h3>
+<ol>
+  <li>Set the <strong>Application URL</strong> under <strong>Settings</strong> &gt; <strong>MCP Integration</strong> to an address your clients can open</li>
+  <li>Turn on <strong>Give clients a web page for each invoice and quote</strong> under <strong>Settings</strong> &gt; <strong>Client links</strong></li>
+  <li>If the app sits behind Cloudflare Access or another login wall, let <code>/pay/*</code> through</li>
+</ol>
+<h3>Using It</h3>
+<p>Every invoice and quote you email then includes its link, in the message and on the PDF. In your own email templates, <code>{document_link}</code> is the link, and <code>{payment_link}</code> is the same link only when the client can pay there. To share a link yourself, open the document and click <strong>Create link</strong>. Clients cannot see a draft until you email it or mark it as sent.</p>
+<p>If a link reached the wrong person, click <strong>Replace link</strong>. The old one stops working at once.</p>
+<h3>Quotes</h3>
+<p>Your client can accept a quote by typing their name, or decline it with a reason, until its valid until date. The answer shows on the quote and is emailed to the address in your business profile. It is a dated record of who agreed to what, not a signature. You still convert the quote to an invoice yourself. Changing the line items or tax afterwards withdraws the answer, because your client agreed to different terms.</p>`
+  },
+  {
     key: 'onlinePayments',
     title: 'Getting Paid Online',
     icon: 'external',
@@ -109,7 +126,7 @@ export const helpSections = [
 </ol>
 <p class="note"><strong>Why a restricted key:</strong> it can create checkouts and nothing else, so a leaked value cannot move money or read your customer list. Both the key and the signing secret are encrypted before they are stored and are never shown again.</p>
 <h3>Using It</h3>
-<p>Open an invoice and click <strong>Create payment link</strong>. The link points at this app, never expires, and always charges whatever is still outstanding. It appears on the PDF and can be included in emails with the <code>{payment_link}</code> placeholder. If the app sits behind Cloudflare Access or another login wall, let <code>/pay/*</code> through so clients can reach it. When a client pays, the payment is recorded against the invoice automatically and the balance updates.</p>
+<p>Once payments are on, every invoice you email carries its client link (see <strong>Client Links</strong>), and that page has a button to pay. It always charges whatever is still outstanding. When a client pays, the payment is recorded against the invoice automatically and the balance updates.</p>
 <p>Which cards and wallets appear at checkout is controlled from your Stripe dashboard, not here.</p>
 <p>Without the webhook secret, links still work but completed payments will not be recorded back, so you would have to enter them by hand.</p>`
   },

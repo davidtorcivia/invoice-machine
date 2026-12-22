@@ -53,6 +53,7 @@ async def update_business_profile(
     default_tax_enabled: bool | None = None,
     default_tax_rate: float | None = None,
     default_tax_name: str | None = None,
+    client_links_enabled: bool | None = None,
     smtp_enabled: bool | None = None,
     smtp_host: str | None = None,
     smtp_port: int | None = None,
@@ -76,6 +77,8 @@ async def update_business_profile(
         theme_preference: UI theme preference (system, light, dark)
         default_tax_rate: Default tax rate percentage (e.g. 8.25 for 8.25%)
         default_tax_name: Default tax name (e.g. "VAT", "Sales Tax", "GST")
+        client_links_enabled: Give every invoice and quote emailed to a client a link to its
+            own web page. Needs an app base URL (set in the web UI) that clients can reach
         smtp_port: SMTP server port (default 587)
         smtp_use_tls: Use TLS/STARTTLS (default True)
         email_subject_template: Default email subject template with placeholders

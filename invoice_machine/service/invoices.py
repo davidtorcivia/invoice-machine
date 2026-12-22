@@ -42,6 +42,7 @@ from invoice_machine.service.payments import (
     recalculate_invoice_payments,
     record_payment_event,
 )
+from invoice_machine.service.quote_responses import quote_terms, withdraw_outdated_response
 from invoice_machine.service.reminders import business_today
 from invoice_machine.utils import normalize_invoice_number_override, utc_now
 
@@ -789,6 +790,7 @@ class InvoiceService:
         replacement = _normalize_replacement_items(invoice, items) if items is not None else None
         original_client_id = invoice.client_id
         previous_status = invoice.status
+        terms_before = await quote_terms(session, invoice)
         # Read before the kwargs overwrite the terms.
         due_was_derived = (
             invoice.due_date is not None
@@ -841,6 +843,7 @@ class InvoiceService:
         if status == "paid":
             await _transition(session, invoice, status)
         await _record_status_change(session, invoice.id, previous_status, invoice.status)
+        await withdraw_outdated_response(session, invoice, terms_before)
 
         if notes is not None:
             invoice.notes = notes
@@ -988,6 +991,7 @@ class InvoiceService:
         invoice = await session.get(Invoice, invoice_id)
         if invoice is None or invoice.deleted_at is not None:
             return None
+        terms_before = await quote_terms(session, invoice)
 
         item = InvoiceItem(
             invoice_id=invoice_id,
@@ -1002,6 +1006,7 @@ class InvoiceService:
         await session.flush()
 
         await _sync_invoice_money(session, invoice)
+        await withdraw_outdated_response(session, invoice, terms_before)
 
         await session.commit()
         await session.refresh(item)
@@ -1032,6 +1037,9 @@ class InvoiceService:
             if unit_type not in valid_unit_types:
                 raise ValueError(f"Invalid unit type. Must be one of: {valid_unit_types}")
 
+        invoice = await session.get(Invoice, item.invoice_id)
+        terms_before = await quote_terms(session, invoice) if invoice else None
+
         if description is not None:
             item.description = description
         if quantity is not None:
@@ -1043,10 +1051,10 @@ class InvoiceService:
         if unit_type is not None:
             item.unit_type = unit_type
 
-        invoice = await session.get(Invoice, item.invoice_id)
         if invoice is not None:
             item.total = line_item_total(item.unit_price, item.quantity, invoice.currency_code)
             await _sync_invoice_money(session, invoice)
+            await withdraw_outdated_response(session, invoice, terms_before)
 
         await session.commit()
         await session.refresh(item)
@@ -1063,12 +1071,13 @@ class InvoiceService:
         if not item or (invoice_id is not None and item.invoice_id != invoice_id):
             return False
 
-        item_invoice_id = item.invoice_id
+        invoice = await session.get(Invoice, item.invoice_id)
+        terms_before = await quote_terms(session, invoice) if invoice else None
         await session.delete(item)
 
-        invoice = await session.get(Invoice, item_invoice_id)
         if invoice:
             await _sync_invoice_money(session, invoice)
+            await withdraw_outdated_response(session, invoice, terms_before)
 
         await session.commit()
         return True

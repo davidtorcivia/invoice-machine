@@ -151,7 +151,7 @@ async function seed() {
     { amount: 800, method: 'bank_transfer', reference: 'TX-77' },
     cookies,
   );
-  await api(
+  const quote = await api(
     'POST',
     '/api/invoices',
     {
@@ -161,6 +161,12 @@ async function seed() {
     },
     cookies,
   );
+
+  await api('PUT', `/api/invoices/${quote.json?.id}`, { status: 'sent' }, cookies);
+  // Links are only made for an address clients could open; the page itself does not care.
+  await api('PUT', '/api/profile', { app_base_url: 'https://invoices.example.test' }, cookies);
+  const link = await api('POST', `/api/invoices/${quote.json?.id}/client-link`, {}, cookies);
+  const clientPage = new URL(link.json?.url).pathname;
 
   // Enable SMTP so the recurring modal's auto-email option becomes reachable.
   await api(
@@ -174,7 +180,7 @@ async function seed() {
     cookies,
   );
 
-  return { invoiceId, clientId };
+  return { invoiceId, clientId, clientPage };
 }
 
 // ------------------------------------------------------------------- driver
@@ -285,7 +291,7 @@ function check(label, ok, detail = '') {
 
 // ------------------------------------------------------------------- checks
 
-const { invoiceId, clientId } = await seed();
+const { invoiceId, clientId, clientPage } = await seed();
 console.log(`\nDriving ${BASE} with ${chromePath}\n`);
 
 await goto('/login');
@@ -778,6 +784,14 @@ check(
   (await evaluate(`location.pathname + ${menuOpen}`)) === '/clientsfalse',
 );
 await send('Emulation.clearDeviceMetricsOverride', {}, sessionId);
+
+// The client page has its own, stricter Content Security Policy, which could block its form.
+await goto(clientPage);
+await evaluate(`document.querySelector('#name').value = 'Smoke Client'`);
+await evaluate(`document.querySelector('form[action$="/accept"] button').click()`);
+await sleep(1000);
+const accepted = await evaluate(`document.querySelector('.status')?.textContent`);
+check('a client can accept a quote on its page', accepted?.includes('Accepted by Smoke Client'), accepted);
 
 drainEvents();
 console.log('');

@@ -40,6 +40,7 @@
   import SettingsSaveBar from '#lib/components/settings/SettingsSaveBar.svelte';
   import SettingsSmtpSection from '#lib/components/settings/SettingsSmtpSection.svelte';
   import SettingsTaxSection from '#lib/components/settings/SettingsTaxSection.svelte';
+  import SettingsClientLinksSection from '#lib/components/settings/SettingsClientLinksSection.svelte';
   import SettingsPaymentsSection from '#lib/components/settings/SettingsPaymentsSection.svelte';
   import SettingsRemindersSection from '#lib/components/settings/SettingsRemindersSection.svelte';
   import SettingsFxRatesSection from '#lib/components/settings/SettingsFxRatesSection.svelte';
@@ -462,6 +463,11 @@
         bind:settings={remindersForm}
         running={runningReminders}
         onrunnow={runRemindersNow}
+      />
+
+      <SettingsClientLinksSection
+        bind:open={openSections.clientLinks}
+        bind:enabled={profileForm.clientLinksEnabled}
       />
 
       <SettingsPaymentsSection

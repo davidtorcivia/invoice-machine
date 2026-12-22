@@ -18,7 +18,11 @@ from weasyprint.urls import URLFetcher
 
 from invoice_machine.config import get_settings
 from invoice_machine.database import BusinessProfile, Invoice, InvoiceItem
-from invoice_machine.service.common import format_currency, format_quantity
+from invoice_machine.service.common import (
+    format_currency,
+    format_quantity,
+    takes_online_payment,
+)
 from invoice_machine.utils import (
     confined_file,
     detect_image_type,
@@ -169,13 +173,13 @@ def _paid_date(invoice: Invoice, business: BusinessProfile) -> date | None:
         return paid_at.date()
 
 
-def render_invoice_html(
+def document_context(
     business: BusinessProfile,
     invoice: Invoice,
     items: Sequence[InvoiceItem],
     logo_data_uri: str | None = None,
-) -> str:
-    """Fill the document template. Needs no database, so a render can be checked alone."""
+) -> dict:
+    """What a document shows its client. The PDF and the client page both render this."""
     is_quote = invoice.document_type == "quote"
     is_cancelled = invoice.status == "cancelled"
     amount_paid = invoice.amount_paid or Decimal("0.00")
@@ -186,9 +190,7 @@ def render_invoice_html(
 
     payment_instructions, show_payment_section = _payment_instructions(invoice, business)
 
-    # Drafts carry no marker: the email flow renders the PDF while the invoice is
-    # still a draft, so a badge here would go out on every first send.
-    return env.get_template("template.html").render(
+    return dict(
         business=business,
         invoice=invoice,
         items=items,
@@ -204,9 +206,26 @@ def render_invoice_html(
         payment_instructions=(
             payment_instructions if is_payable and show_payment_section else None
         ),
-        payment_link_url=invoice.payment_link_url if is_payable else None,
+        document_link_url=invoice.payment_link_url,
+        pays_online=takes_online_payment(business, invoice),
         amount_paid=amount_paid,
         amount_due=amount_due,
+    )
+
+
+def render_invoice_html(
+    business: BusinessProfile,
+    invoice: Invoice,
+    items: Sequence[InvoiceItem],
+    logo_data_uri: str | None = None,
+) -> str:
+    """Fill the document template. Needs no database, so a render can be checked alone.
+
+    Drafts carry no marker: the email flow renders the PDF while the invoice is still a
+    draft, so a badge would go out on every first send.
+    """
+    return env.get_template("template.html").render(
+        **document_context(business, invoice, items, logo_data_uri)
     )
 
 

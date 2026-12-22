@@ -16,7 +16,7 @@ from starlette.concurrency import run_in_threadpool
 from invoice_machine.config import get_settings
 from invoice_machine.crypto import UnencryptedCredentialError, decrypt_credential
 from invoice_machine.database import BusinessProfile, Invoice
-from invoice_machine.service.common import format_currency
+from invoice_machine.service.common import format_currency, takes_online_payment
 from invoice_machine.utils import confined_file, refuse_disallowed_host, sanitize_filename_component
 
 settings = get_settings()
@@ -139,6 +139,7 @@ TEMPLATE_PLACEHOLDERS = (
     "{amount_paid}",
     "{amount_due}",
     "{payment_link}",
+    "{document_link}",
     "{payment_summary}",
     "{due_date}",
     "{issue_date}",
@@ -152,29 +153,38 @@ _MAX_LINE_ITEMS_LENGTH = 500
 
 
 def _payment_summary(invoice: "Invoice", profile: "BusinessProfile", due_date: str) -> str:
-    """What the reader owes, by when, and where to pay: the facts the PDF shows.
+    """What the reader owes, by when, and where to see it: the facts the PDF shows.
 
     One block rather than separate placeholders, because which lines apply depends
     on the document: a quote is valid until a date, a cancelled or paid invoice asks
-    for nothing, and the pay line appears only once there is a link.
+    for nothing, and the last line appears only once there is a link.
     """
     is_quote = getattr(invoice, "document_type", "invoice") == "quote"
     total = format_currency(invoice.total, invoice.currency_code)
+    link_label = "View online"
     if invoice.status == "cancelled":
-        return f"This {'quote' if is_quote else 'invoice'} has been cancelled. No payment is due."
-    if is_quote:
-        return f"Amount: {total}" + (f"\nValid until: {due_date}" if invoice.due_date else "")
-    if invoice.amount_due <= 0 and invoice.total > 0:
-        return f"Paid in full: {total}"
-
-    amount_due = format_currency(invoice.amount_due, invoice.currency_code)
-    part_paid = (invoice.amount_paid or 0) > 0
-    lines = [
-        f"Amount due: {amount_due} of {total}" if part_paid else f"Amount due: {amount_due}",
-        f"Due Date: {due_date}",
-    ]
-    if invoice.payment_link_url and profile.payments_enabled:
-        lines.append(f"Pay online: {invoice.payment_link_url}")
+        lines = [
+            f"This {'quote' if is_quote else 'invoice'} has been cancelled. No payment is due."
+        ]
+    elif is_quote:
+        lines = [f"Amount: {total}"]
+        if invoice.due_date:
+            lines.append(f"Valid until: {due_date}")
+        if not invoice.quote_response:
+            link_label = "View and respond online"
+    elif invoice.amount_due <= 0 and invoice.total > 0:
+        lines = [f"Paid in full: {total}"]
+    else:
+        amount_due = format_currency(invoice.amount_due, invoice.currency_code)
+        part_paid = (invoice.amount_paid or 0) > 0
+        lines = [
+            f"Amount due: {amount_due} of {total}" if part_paid else f"Amount due: {amount_due}",
+            f"Due Date: {due_date}",
+        ]
+        if takes_online_payment(profile, invoice):
+            link_label = "View and pay online"
+    if invoice.payment_link_url:
+        lines.append(f"{link_label}: {invoice.payment_link_url}")
     return "\n".join(lines)
 
 
@@ -200,12 +210,10 @@ def expand_template(template: str, invoice: "Invoice", profile: "BusinessProfile
 
     amount_due_formatted = format_currency(invoice.amount_due, invoice.currency_code)
     amount_paid_formatted = format_currency(invoice.amount_paid or 0, invoice.currency_code)
-    # A quote is not a bill, so never surface a pay-now link on one.
-    payment_link = (
-        invoice.payment_link_url or ""
-        if getattr(invoice, "document_type", "invoice") != "quote"
-        else ""
-    )
+    # Templates write "Pay here: {payment_link}", so it is blank where the client could
+    # not pay; {document_link} is the same page without that promise.
+    document_link = invoice.payment_link_url or ""
+    payment_link = document_link if takes_online_payment(profile, invoice) else ""
 
     replacements = {
         "{invoice_number}": invoice.invoice_number,
@@ -221,6 +229,7 @@ def expand_template(template: str, invoice: "Invoice", profile: "BusinessProfile
         "{amount_paid}": amount_paid_formatted,
         "{amount_due}": amount_due_formatted,
         "{payment_link}": payment_link,
+        "{document_link}": document_link,
         "{payment_summary}": _payment_summary(invoice, profile, due_date_str),
         "{due_date}": due_date_str,
         "{issue_date}": issue_date_str,
@@ -430,6 +439,10 @@ class EmailService:
                 "success": False,
                 "error": str(e),
             }
+
+    async def send_message(self, to_email: str, subject: str, body: str) -> None:
+        """Send a plain message with nothing attached. Raises when it cannot be sent."""
+        await run_in_threadpool(self._send_email_sync, to_email, subject, body)
 
     async def test_connection(self) -> dict:
         """Test the SMTP connection without sending an email."""

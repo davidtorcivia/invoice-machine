@@ -179,6 +179,7 @@
  * @property {string|null} payment_methods    JSON string of [{id, name, instructions}]
  * @property {string} theme_preference
  * @property {string|null} app_base_url
+ * @property {boolean} client_links_enabled
  * @property {boolean} default_tax_enabled
  * @property {string|null} default_tax_rate
  * @property {string} default_tax_name

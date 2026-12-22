@@ -1,4 +1,4 @@
-"""The permanent pay link: admin creation and the public /pay page."""
+"""Paying through the client link: creating it, the checkout and coming back from Stripe."""
 
 from decimal import Decimal
 from urllib.parse import parse_qs
@@ -76,7 +76,7 @@ async def test_link_is_permanent_and_checkout_returns_to_the_pay_page(test_clien
 
 
 @pytest.mark.asyncio
-async def test_pay_page_redirects_to_a_fresh_checkout_without_login(test_client, stripe_requests):
+async def test_the_page_leads_to_a_fresh_checkout_without_login(test_client, stripe_requests):
     invoice_id = await _payable_invoice(test_client)
     url = (await test_client.post(f"/api/invoices/{invoice_id}/payment-link")).json()[
         "payment_link_url"
@@ -84,22 +84,28 @@ async def test_pay_page_redirects_to_a_fresh_checkout_without_login(test_client,
     path = url.removeprefix("https://inv.example")
 
     async with _public_client() as client:
-        response = await client.get(path)
+        page = await client.get(path)
+        assert f'href="{path}/checkout"' in page.text
+        response = await client.get(f"{path}/checkout")
         assert response.status_code == 303
         assert response.headers["location"] == CHECKOUT_URL
 
         cancelled = await client.get(f"{path}?result=cancelled")
         assert cancelled.status_code == 200
         assert "$100.00 is still due" in cancelled.text
-        assert f'href="{path}"' in cancelled.text
+        assert f'href="{path}/checkout"' in cancelled.text
 
         assert (await client.get("/pay/not-a-token")).status_code == 404
 
     await test_client.post(f"/api/invoices/{invoice_id}/payments", json={"amount": "100.00"})
     async with _public_client() as client:
         paid = await client.get(path)
+        late_click = await client.get(f"{path}/checkout")
     assert paid.status_code == 200
-    assert "paid in full" in paid.text
+    assert "Paid in full on" in paid.text
+    assert "/checkout" not in paid.text
+    # The button was still open in another tab: back to the page, not to Stripe.
+    assert late_click.headers["location"] == path
 
 
 @pytest.mark.asyncio
@@ -124,7 +130,7 @@ async def test_partial_payment_changes_the_checkout_amount(test_client, stripe_r
     await test_client.post(f"/api/invoices/{invoice_id}/payments", json={"amount": "40.00"})
 
     async with _public_client() as client:
-        await client.get(url.removeprefix("https://inv.example"))
+        await client.get(url.removeprefix("https://inv.example") + "/checkout")
 
     form = parse_qs(stripe_requests[-1].content.decode())
     assert form["line_items[0][price_data][unit_amount]"] == ["6000"]
@@ -172,7 +178,7 @@ async def test_thank_you_page_does_not_claim_money_that_has_not_arrived(
     assert "was submitted" in pending.text
     assert "was received" not in pending.text
     # A pay button here would invite a second payment.
-    assert "href=" not in pending.text
+    assert "/checkout" not in pending.text
     assert "was received" in settled.text
 
 
@@ -193,7 +199,7 @@ async def test_a_balance_stripe_cannot_express_is_a_page_not_a_500(test_client, 
         await session.commit()
 
     async with _public_client() as client:
-        page = await client.get(url.removeprefix("https://inv.example"))
+        page = await client.get(url.removeprefix("https://inv.example") + "/checkout")
     refused = await test_client.post(f"/api/invoices/{invoice_id}/payment-link")
 
     assert page.status_code == 503
@@ -214,7 +220,7 @@ async def test_checkout_is_prefilled_with_one_current_address(test_client, strip
     )
 
     async with _public_client() as public:
-        await public.get(url.removeprefix("https://inv.example"))
+        await public.get(url.removeprefix("https://inv.example") + "/checkout")
 
     assert parse_qs(stripe_requests[-1].content.decode())["customer_email"] == ["new@a.com"]
 
@@ -225,5 +231,5 @@ async def test_the_send_dialog_preview_creates_the_link_it_shows(test_client, st
 
     preview = await test_client.post(f"/api/invoices/{invoice_id}/email-preview", json={})
 
-    assert "Pay online: https://inv.example/pay/" in preview.json()["body"]
+    assert "View and pay online: https://inv.example/pay/" in preview.json()["body"]
     assert stripe_requests == []
