@@ -33,9 +33,15 @@ export function getNormalizedStatus(invoice) {
 }
 
 /**
- * @param {{ status: string, due_date?: string, document_type?: string }} invoice
+ * The API's `is_overdue` uses the business date and the balance, so it always
+ * agrees with the Overdue filter. The date check below covers payloads without it.
+ *
+ * @param {{ status: string, due_date?: string, document_type?: string, is_overdue?: boolean }} invoice
  */
 export function isOverdue(invoice) {
+  if (typeof invoice.is_overdue === 'boolean') {
+    return invoice.is_overdue;
+  }
   if (invoice.document_type === 'quote') {
     return false;
   }
@@ -52,7 +58,7 @@ export function isOverdue(invoice) {
 }
 
 /**
- * @param {{ status: string, due_date?: string, document_type?: string }} invoice
+ * @param {{ status: string, due_date?: string, document_type?: string, is_overdue?: boolean }} invoice
  */
 export function getEffectiveStatus(invoice) {
   const normalizedStatus = getNormalizedStatus(invoice);
@@ -71,25 +77,56 @@ export function getBulkActionLabel(action) {
 }
 
 /**
+ * Whether the server would accept this bulk action for the invoice. The buttons,
+ * the dialog text and the request all use it, so they cannot disagree.
+ *
  * @param {string | null} action
- * @param {Array<{ status: string }>} selectedInvoices
- * @param {number} count
+ * @param {{ status: string, document_type?: string }} invoice
  */
-export function getBulkActionMessage(action, selectedInvoices, count) {
+export function isBulkEligible(action, invoice) {
   switch (action) {
-    case 'mark_sent': {
-      const draftCount = selectedInvoices.filter((invoice) => invoice.status === 'draft').length;
-      const skipped = count - draftCount;
-      return `Mark ${draftCount} draft invoice${draftCount !== 1 ? 's' : ''} as sent?${skipped > 0 ? ` (${skipped} non-draft will be skipped)` : ''}`;
-    }
-    case 'mark_paid': {
-      const eligibleCount = selectedInvoices.filter((invoice) => ['sent', 'overdue'].includes(invoice.status)).length;
-      const skipped = count - eligibleCount;
-      return `Mark ${eligibleCount} invoice${eligibleCount !== 1 ? 's' : ''} as paid?${skipped > 0 ? ` (${skipped} ineligible will be skipped)` : ''}`;
-    }
-    case 'delete':
-      return `Move ${count} invoice${count !== 1 ? 's' : ''} to trash? You can restore them later.`;
+    case 'mark_sent':
+      return invoice.status === 'draft';
+    case 'mark_paid':
+      return invoice.document_type !== 'quote' && ['sent', 'overdue'].includes(invoice.status);
     default:
-      return `Apply action to ${count} invoice${count !== 1 ? 's' : ''}?`;
+      return true;
   }
+}
+
+/** @param {number} count */
+function countInvoices(count) {
+  return `${count} invoice${count !== 1 ? 's' : ''}`;
+}
+
+/**
+ * @param {string | null} action
+ * @param {Array<{ status: string, document_type?: string }>} selectedInvoices
+ */
+export function getBulkActionMessage(action, selectedInvoices) {
+  const count = selectedInvoices.filter((invoice) => isBulkEligible(action, invoice)).length;
+  const skipped = selectedInvoices.length - count;
+  switch (action) {
+    case 'mark_sent':
+      return `Mark ${countInvoices(count)} as sent?${skipped ? ` ${skipped} not in draft will be skipped.` : ''}`;
+    case 'mark_paid':
+      return `Mark ${countInvoices(count)} as paid?${skipped ? ` ${skipped} that cannot be marked paid will be skipped.` : ''}`;
+    case 'delete':
+      return `Move ${countInvoices(count)} to trash? You can restore them later.`;
+    default:
+      return `Apply action to ${countInvoices(count)}?`;
+  }
+}
+
+/**
+ * @param {string | null} action
+ * @param {{ successful: number, failed: number }} result
+ * @param {number} skipped rows left out because the action does not apply to them
+ */
+export function getBulkResultMessage(action, result, skipped) {
+  const done = { mark_sent: 'marked as sent', mark_paid: 'marked as paid', delete: 'moved to trash' }[action] || 'updated';
+  const parts = [`${countInvoices(result.successful)} ${done}`];
+  if (skipped > 0) parts.push(`${skipped} skipped`);
+  if (result.failed > 0) parts.push(`${result.failed} failed`);
+  return parts.join(', ');
 }

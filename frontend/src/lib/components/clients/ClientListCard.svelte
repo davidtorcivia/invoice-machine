@@ -2,27 +2,28 @@
   import Icon from '#lib/components/Icons.svelte';
   import { getAvatarColor } from '#lib/clients/config.js';
 
-  let { client = {}, ondelete, onedit, onopen } = $props();
+  let { client = {}, ondelete } = $props();
 
+  let name = $derived(client.business_name || client.name);
   let avatar = $derived(getAvatarColor(client.id));
 </script>
 
-<div class="client-card" onclick={() => onopen?.(client.id)} role="button" tabindex="0" onkeydown={(event) => event.key === 'Enter' && onopen?.(client.id)}>
+<div class="client-card">
   <div class="client-card-header">
     <div class="client-avatar" style="background-color: {avatar.bg}; color: {avatar.fg};">
-      {(client.business_name || client.name || '?').charAt(0).toUpperCase()}
+      {(name || '?').charAt(0).toUpperCase()}
     </div>
     <div class="client-identity">
-      <h3 class="client-name">{client.business_name || client.name}</h3>
+      <h2 class="client-name"><a class="client-link" href="/clients/{client.id}">{name}</a></h2>
       {#if client.business_name && client.name}
         <p class="client-contact">{client.name}</p>
       {/if}
     </div>
     <div class="client-actions">
-      <button class="btn btn-ghost btn-icon btn-sm" onclick={(event) => { event.stopPropagation(); onedit?.(client.id); }} title="Edit">
+      <a class="btn btn-ghost btn-icon btn-sm" href="/clients/{client.id}/edit" title="Edit" aria-label="Edit {name}">
         <Icon name="pencil" size="sm" />
-      </button>
-      <button class="btn btn-ghost btn-icon btn-sm" onclick={(event) => { event.stopPropagation(); ondelete?.(client); }} title="Delete">
+      </a>
+      <button class="btn btn-ghost btn-icon btn-sm" onclick={() => ondelete?.(client)} title="Delete" aria-label="Delete {name}">
         <Icon name="trash" size="sm" />
       </button>
     </div>
@@ -56,24 +57,42 @@
 
 <style>
   .client-card {
-    cursor: pointer;
+    position: relative;
     display: flex;
     flex-direction: column;
-    min-height: 100%;
+    height: 100%;
     padding: var(--space-5);
     background: var(--color-bg-elevated);
     border: 1px solid var(--color-border);
     border-radius: var(--radius-lg);
-    box-shadow: var(--shadow-sm);
-    transition: border-color var(--transition-fast), box-shadow var(--transition-fast), transform var(--transition-fast);
+    transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
   }
 
-  .client-card:hover,
-  .client-card:focus-visible {
+  .client-card:hover {
     border-color: var(--color-border-dark);
     box-shadow: var(--shadow-md);
-    transform: translateY(-1px);
+  }
+
+  /* The name is the card's one link; its hit area covers the card, and the
+     actions sit above it so they never open the client. */
+  .client-link {
+    color: var(--color-text);
+  }
+
+  .client-link::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: var(--radius-lg);
+  }
+
+  .client-link:focus-visible {
     outline: none;
+  }
+
+  .client-link:focus-visible::after {
+    outline: 2px solid var(--color-border-focus);
+    outline-offset: 2px;
   }
 
   .client-card-header {
@@ -83,8 +102,8 @@
   }
 
   .client-avatar {
-    width: 48px;
-    height: 48px;
+    width: 40px;
+    height: 40px;
     border-radius: 50%;
     display: flex;
     align-items: center;
@@ -100,15 +119,19 @@
 
   .client-name {
     margin: 0;
+    font-size: 1rem;
+    overflow-wrap: anywhere;
   }
 
   .client-contact {
-    margin: var(--space-1) 0 0;
+    margin: 0;
     color: var(--color-text-secondary);
-    font-size: 0.875rem;
+    font-size: var(--text-base);
   }
 
   .client-actions {
+    position: relative;
+    z-index: 1;
     display: flex;
     gap: var(--space-1);
   }
@@ -117,7 +140,7 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-2);
-    margin-top: var(--space-4);
+    margin: var(--space-4) 0;
   }
 
   .client-field {
@@ -125,17 +148,19 @@
     align-items: center;
     gap: var(--space-2);
     color: var(--color-text-secondary);
-    font-size: 0.875rem;
+    font-size: var(--text-base);
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .client-footer {
-    margin-top: var(--space-4);
-    padding-top: var(--space-4);
+    margin-top: auto;
+    padding-top: var(--space-3);
     border-top: 1px solid var(--color-border-light);
   }
 
   .payment-terms {
-    font-size: 0.8125rem;
+    font-size: var(--text-sm);
     color: var(--color-text-secondary);
   }
 </style>

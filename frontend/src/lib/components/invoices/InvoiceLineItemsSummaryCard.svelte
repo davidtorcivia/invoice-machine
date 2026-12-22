@@ -23,7 +23,10 @@
         <tbody>
           {#each items as item}
             <tr>
-              <td class="col-desc">{item.description}</td>
+              <td class="col-desc">
+                {item.description}
+                <span class="item-breakdown">{item.quantity} &times; {formatCurrency(item.unit_price, invoice.currency_code)}</span>
+              </td>
               <td class="col-price text-right text-secondary">{formatCurrency(item.unit_price, invoice.currency_code)}</td>
               <td class="col-qty text-center text-secondary">{item.quantity}</td>
               <td class="col-total text-right font-medium">{formatCurrency(item.total, invoice.currency_code)}</td>
@@ -56,19 +59,22 @@
 
 <style>
   .items-table-wrapper {
-    margin: 0 calc(var(--space-6) * -1);
+    margin: 0 calc(var(--card-padding) * -1);
     overflow-x: auto;
   }
 
   .items-table {
     width: 100%;
     border-collapse: collapse;
+    font-size: var(--text-md);
+    font-variant-numeric: tabular-nums;
   }
 
   .items-table th {
     text-align: left;
-    padding: var(--space-3) var(--space-6);
-    font-size: 0.75rem;
+    white-space: nowrap;
+    padding: var(--space-3) var(--card-padding);
+    font-size: var(--text-xs);
     font-weight: 600;
     text-transform: uppercase;
     letter-spacing: 0.05em;
@@ -79,7 +85,7 @@
   }
 
   .items-table td {
-    padding: var(--space-4) var(--space-6);
+    padding: var(--space-3) var(--card-padding);
     border-bottom: 1px solid var(--color-border-light);
   }
 
@@ -87,7 +93,16 @@
     border-bottom: none;
   }
 
-  .col-desc { width: auto; }
+  .items-table th.text-right { text-align: right; }
+  .items-table th.text-center { text-align: center; }
+
+  .col-desc { width: auto; overflow-wrap: anywhere; }
+  .item-breakdown {
+    display: none;
+    font-size: var(--text-sm);
+    color: var(--color-text-secondary);
+  }
+
   .col-price { width: 120px; }
   .col-qty { width: 80px; }
   .col-total { width: 120px; }
@@ -136,15 +151,13 @@
   }
 
   @media (max-width: 480px) {
-    .items-table th,
-    .items-table td {
-      padding: var(--space-3);
-      font-size: 0.8125rem;
-    }
-
     .col-price,
     .col-qty {
       display: none;
+    }
+
+    .item-breakdown {
+      display: block;
     }
 
     .total-row {
