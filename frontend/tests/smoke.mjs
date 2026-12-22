@@ -527,6 +527,129 @@ const autoEmail = await evaluate(`(async () => {
 drainEvents();
 check('auto-email option appears once SMTP is configured', autoEmail === 'offered', String(autoEmail));
 
+// ------------------------------------------------------------------- dialogs
+
+/**
+ * A real mouse click at the element's position. element.click() skips hit testing,
+ * so it cannot see that something else is painted on top.
+ */
+async function clickAt(selector) {
+  const point = await evaluate(`(() => {
+    const el = document.querySelector(${JSON.stringify(selector)});
+    if (!el) return null;
+    el.scrollIntoView({ block: 'center' });
+    const box = el.getBoundingClientRect();
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  })()`);
+  if (!point) return false;
+  for (const type of ['mousePressed', 'mouseReleased']) {
+    await send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 }, sessionId);
+  }
+  await sleep(400);
+  return true;
+}
+
+async function pressKey(key, keyCode) {
+  for (const type of ['keyDown', 'keyUp']) {
+    await send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: keyCode }, sessionId);
+  }
+  await sleep(600);
+}
+
+const clickButton = (label, scope = 'document') => `[...${scope}.querySelectorAll('button')]
+  .find((b) => b.textContent.trim().startsWith(${JSON.stringify(label)}))?.click()`;
+const setField = `(selector, value) => {
+  const el = document.querySelector(selector);
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value').set.call(el, value);
+  el.dispatchEvent(new Event(el.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
+}`;
+
+// The backdrop once painted over the dialog, so clicking a field closed it. Only a
+// hard load shows it: a style leaked by /invoices/new hid the bug after a visit there.
+await goto('/recurring');
+await evaluate(clickButton('New Schedule'));
+await sleep(700);
+await clickAt('[role=dialog] #name');
+const scheduleClick = await evaluate(`document.querySelector('[role=dialog]')
+  ? document.activeElement.id : 'the dialog closed'`);
+check('clicking a schedule field keeps its dialog open', scheduleClick === 'name', String(scheduleClick));
+await evaluate(`(${setField})('#name', 'Empty schedule')`);
+await evaluate(`(${setField})('#client', '${clientId}')`);
+await evaluate(clickButton('Create Schedule'));
+await sleep(600);
+drainEvents();
+check(
+  'a schedule without line items is not saved',
+  await evaluate(`!!document.querySelector('[role=dialog]') && document.querySelector('.toast')?.innerText.includes('line item')`),
+);
+
+await goto(`/invoices/${invoiceId}`);
+await evaluate(clickButton('Record payment'));
+await sleep(700);
+const overlay = await evaluate(`(() => {
+  const dialog = document.querySelector('[role=dialog]');
+  if (!dialog) return 'not open';
+  const box = dialog.getBoundingClientRect();
+  const visible = box.top >= 0 && box.bottom <= innerHeight;
+  return getComputedStyle(dialog.parentElement).position + (visible ? '' : ', outside the window');
+})()`);
+check('the record-payment dialog is an overlay', overlay === 'fixed', String(overlay));
+// A dialog that disables its focused button drops focus to <body>.
+await evaluate('document.activeElement.blur()');
+await pressKey('Escape', 27);
+check('Escape closes a dialog that lost focus', (await evaluate(`!document.querySelector('[role=dialog]')`)) === true);
+
+// Arrow keys change a focused select at once, so passing over Paid recorded a payment.
+await evaluate(`document.querySelector('.status-select').focus()`);
+await pressKey('ArrowDown', 40);
+const picked = await evaluate(`(async () => {
+  const saved = await fetch('/api/invoices/${invoiceId}').then((r) => r.json());
+  return saved.status + (document.querySelector('[role=dialog]') ? ', asks first' : ', no dialog');
+})()`);
+drainEvents();
+check('an arrow key on the status asks before marking paid', picked === 'sent, asks first', String(picked));
+
+// The invoice used to save without the unfinished line, and nobody was told.
+await goto(`/invoices/new?client=${clientId}`);
+const halfFilled = await evaluate(`(async () => {
+  const set = ${setField};
+  set('#item-desc-0', 'Design work');
+  set('#item-price-0', '100');
+  ${clickButton('Add Item')};
+  await new Promise((r) => setTimeout(r, 300));
+  set('#item-desc-1', 'Forgot the price');
+  document.querySelector('form').requestSubmit();
+  await new Promise((r) => setTimeout(r, 1500));
+  return [location.pathname, document.activeElement.id, document.querySelector('.toast')?.innerText].join(' | ');
+})()`);
+drainEvents();
+check(
+  'a half-filled line item blocks saving',
+  /^\/invoices\/new \| item-price-1 \| .*Line 2/s.test(halfFilled),
+  String(halfFilled).replace(/\s+/g, ' '),
+);
+
+// The cards are buttons, which do not inherit the theme's text colour by default.
+await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] }, sessionId);
+await send(
+  'Emulation.setDeviceMetricsOverride',
+  { width: 390, height: 844, deviceScaleFactor: 1, mobile: true },
+  sessionId,
+);
+await goto('/invoices');
+const darkText = await evaluate(`(() => {
+  const card = document.querySelector('.invoice-card');
+  if (!card?.offsetParent) return 'no visible invoice card';
+  const texts = [card, ...card.querySelectorAll('*')].filter((el) =>
+    [...el.childNodes].some((node) => node.nodeType === 3 && node.textContent.trim()));
+  const dark = texts.filter((el) =>
+    Math.max(...getComputedStyle(el).color.match(/\\d+/g).slice(0, 3).map(Number)) < 60);
+  return dark.length ? 'near-black: ' + dark.map((el) => el.textContent.trim()).join(', ') : 'readable';
+})()`);
+check('dark mobile invoice cards have readable text', darkText === 'readable', String(darkText).slice(0, 120));
+await send('Emulation.clearDeviceMetricsOverride', {}, sessionId);
+await send('Emulation.setEmulatedMedia', { features: [] }, sessionId);
+
 // ConfirmModal backs every destructive action, so its cancel path is worth a check.
 await goto('/recurring');
 const modal = await evaluate(`(async () => {
