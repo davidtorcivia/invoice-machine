@@ -1,8 +1,9 @@
 <script>
   import Icon from '#lib/components/Icons.svelte';
+  import { createLineItem } from '#lib/invoices/lineItems.js';
   import { formatCurrency } from '#lib/stores.js';
 
-  /** @typedef {{ description: string, quantity: number, unit_price: string | number, unit_type: string }} InvoiceItemDraft */
+  /** @typedef {import('#lib/invoices/lineItems.js').LineItemDraft} InvoiceItemDraft */
 
   
   /**
@@ -25,12 +26,23 @@
     currencyCode = 'USD'
   } = $props();
 
-  // Round to cents per line so this live preview matches the backend's
-  // decimal arithmetic (the server is authoritative on save).
-  const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+  // Rounded per line, to what the currency can express, so this live preview matches
+  // the backend's decimal arithmetic (the server is authoritative on save).
+  // toPrecision undoes float error: 0.335 x 3 is 1.00499..., which would round down.
+  let scale = $derived(10 ** Math.min(2, fractionDigits(currencyCode)));
+  const round = (n) => Math.round(Number(((Number(n) || 0) * scale).toPrecision(14))) / scale;
+  const lineTotal = (item) => round((Number(item.unit_price) || 0) * (Number(item.quantity) || 0));
+
+  function fractionDigits(currency) {
+    try {
+      return new Intl.NumberFormat('en-US', { style: 'currency', currency }).resolvedOptions().maximumFractionDigits ?? 2;
+    } catch {
+      return 2;
+    }
+  }
 
   function addItem() {
-    items = [...items, { description: '', quantity: 1, unit_price: '', unit_type: 'qty' }];
+    items = [...items, createLineItem()];
   }
 
   function removeItem(index) {
@@ -39,12 +51,10 @@
     }
   }
 
-  let subtotal = $derived(round2(
-    items.reduce((sum, item) => sum + round2((Number(item.unit_price) || 0) * item.quantity), 0)
-  ));
+  let subtotal = $derived(round(items.reduce((sum, item) => sum + lineTotal(item), 0)));
   let parsedTaxRate = $derived(Number(taxRate) || 0);
-  let taxAmount = $derived(taxEnabled && parsedTaxRate > 0 ? round2(subtotal * parsedTaxRate / 100) : 0);
-  let total = $derived(round2(subtotal + taxAmount));
+  let taxAmount = $derived(taxEnabled && parsedTaxRate > 0 ? round(subtotal * parsedTaxRate / 100) : 0);
+  let total = $derived(round(subtotal + taxAmount));
 </script>
 
 <div class="card">
@@ -85,8 +95,8 @@
               id={`item-qty-${index}`}
               type="number"
               class="input"
-              min={item.unit_type === 'hours' ? '0.25' : '1'}
-              step={item.unit_type === 'hours' ? '0.25' : '1'}
+              min="0.001"
+              step="0.001"
               bind:value={item.quantity}
             />
           </div>
@@ -107,7 +117,7 @@
           <div class="form-group item-total">
             <div class="label">Total</div>
             <div class="item-total-value">
-              {formatCurrency(round2((Number(item.unit_price) || 0) * item.quantity), currencyCode)}
+              {formatCurrency(lineTotal(item), currencyCode)}
             </div>
           </div>
         </div>
@@ -133,7 +143,7 @@
       </div>
       {#if taxEnabled && parsedTaxRate > 0}
         <div class="total-row tax-row">
-          <span class="totals-label">{taxName || 'Tax'} ({taxRate}%)</span>
+          <span class="totals-label">{taxName || 'Tax'} ({parsedTaxRate}%)</span>
           <span class="totals-value">{formatCurrency(taxAmount, currencyCode)}</span>
         </div>
       {/if}

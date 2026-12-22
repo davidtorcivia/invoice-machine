@@ -6,7 +6,7 @@
   import InvoicePaymentInstructionsCard from '#lib/components/invoices/InvoicePaymentInstructionsCard.svelte';
   import InvoiceTaxCard from '#lib/components/invoices/InvoiceTaxCard.svelte';
   import { currencies } from '#lib/data/currencies.js';
-  import { monthOptions, quarterMonthOptions, weekdayOptions } from '#lib/recurring/form.js';
+  import { clientScheduleDefaults, monthOptions, quarterMonthOptions, weekdayOptions } from '#lib/recurring/form.js';
 
   interface Props {
     onclose?: (detail?: any) => void;
@@ -15,6 +15,7 @@
     editingSchedule?: any;
     formData: any;
     clients?: any;
+    profile?: any;
     availablePaymentMethods?: any;
     defaultNotesText?: string;
     smtpEnabled?: boolean;
@@ -26,13 +27,21 @@
     editingSchedule = null,
     formData = $bindable(),
     clients = [],
+    profile = null,
     availablePaymentMethods = [],
     defaultNotesText = '',
     smtpEnabled = false,
     saving = false, onclose, onsave }: Props = $props();
 
   function closeModal() {
-    onclose?.();
+    if (!saving) onclose?.();
+  }
+
+  // Only while creating: on an existing schedule this would change what it bills in.
+  function applyClientDefaults(event) {
+    if (editingSchedule) return;
+    const client = clients.find((c) => String(c.id) === event.currentTarget.value);
+    if (client) Object.assign(formData, clientScheduleDefaults(client, profile));
   }
 
   function saveSchedule() {
@@ -46,7 +55,7 @@
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="schedule-modal-title" tabindex="-1" use:focusTrap={{ onEscape: closeModal }}>
       <div class="modal-header">
         <h2 id="schedule-modal-title">{editingSchedule ? 'Edit Schedule' : 'New Recurring Schedule'}</h2>
-        <button class="btn btn-ghost btn-icon" aria-label="Close" onclick={closeModal}>
+        <button class="btn btn-ghost btn-icon" aria-label="Close" onclick={closeModal} disabled={saving}>
           <Icon name="x" size="md" />
         </button>
       </div>
@@ -60,7 +69,7 @@
           <div class="form-row">
             <div class="form-group">
               <label for="client" class="label">Client *</label>
-              <select id="client" class="select" bind:value={formData.client_id}>
+              <select id="client" class="select" bind:value={formData.client_id} onchange={applyClientDefaults}>
                 <option value="">Select a client</option>
                 {#each clients as client}
                   <option value={client.id}>{client.name || client.business_name}</option>
@@ -266,7 +275,7 @@
       </div>
 
       <div class="modal-footer">
-        <button class="btn btn-ghost" onclick={closeModal}>Cancel</button>
+        <button class="btn btn-ghost" onclick={closeModal} disabled={saving}>Cancel</button>
         <button class="btn btn-primary" onclick={saveSchedule} disabled={saving}>
           {saving ? 'Saving...' : (editingSchedule ? 'Save Changes' : 'Create Schedule')}
         </button>

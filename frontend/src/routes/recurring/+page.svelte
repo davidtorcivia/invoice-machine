@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { recurringApi, clientsApi, profileApi, emailApi } from '#lib/api.js';
   import { parseJsonArray } from '#lib/json.js';
+  import { focusLineItem, readLineItems } from '#lib/invoices/lineItems.js';
   import { toast } from '#lib/stores.js';
   import Header from '#lib/components/Header.svelte';
   import Icon from '#lib/components/Icons.svelte';
@@ -76,7 +77,7 @@
 
   function openCreateModal() {
     editingSchedule = null;
-    formData = createScheduleFormData();
+    formData = createScheduleFormData(profile);
     showModal = true;
   }
 
@@ -101,10 +102,16 @@
       toast.error('Please enter a schedule name');
       return;
     }
+    const { items, error: itemError } = readLineItems(formData.line_items);
+    if (itemError) {
+      toast.error(itemError.message);
+      focusLineItem(itemError);
+      return;
+    }
 
     saving = true;
     try {
-      const data = buildSchedulePayload(formData);
+      const data = buildSchedulePayload(formData, items);
       if (editingSchedule) {
         await recurringApi.update(editingSchedule.id, data);
         toast.success('Schedule updated');
@@ -167,7 +174,13 @@
     triggering = schedule.id;
     try {
       const result = await recurringApi.trigger(schedule.id);
-      toast.success(`Invoice ${result.invoice_number} created`);
+      if (result.emailed === false) {
+        toast.error(
+          `Invoice ${result.invoice_number} was created but not emailed: ${result.email_error || 'the email could not be sent'}`
+        );
+      } else {
+        toast.success(`Invoice ${result.invoice_number} created${result.emailed ? ' and emailed' : ''}`);
+      }
       await loadSchedules();
     } catch (error) {
       toast.error(error.message || 'Failed to create invoice');
@@ -228,6 +241,7 @@
   {editingSchedule}
   bind:formData
   {clients}
+  {profile}
   {availablePaymentMethods}
   {defaultNotesText}
   {smtpEnabled}

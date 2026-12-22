@@ -1,7 +1,8 @@
+import { createLineItem } from '#lib/invoices/lineItems.js';
 import { formatDate } from '#lib/stores.js';
 
 /**
- * @typedef {{ description: string, quantity: number, unit_price: string | number, unit_type: string }} LineItemDraft
+ * @typedef {import('#lib/invoices/lineItems.js').LineItemDraft} LineItemDraft
  * @typedef {{
  *   id?: number|string,
  *   client_id: string | number,
@@ -84,8 +85,24 @@ export const monthOptions = [
   { value: 12, label: 'December' }
 ];
 
-/** @returns {ScheduleFormData} */
-export function createScheduleFormData() {
+/**
+ * What a new schedule for this client bills in, as New Invoice would.
+ *
+ * @param {import('#lib/types.js').Client | null | undefined} client
+ * @param {import('#lib/types.js').BusinessProfile | null | undefined} profile
+ */
+export function clientScheduleDefaults(client, profile) {
+  return {
+    currency_code: client?.preferred_currency || profile?.default_currency_code || 'USD',
+    payment_terms_days: client?.payment_terms_days ?? profile?.default_payment_terms_days ?? 30
+  };
+}
+
+/**
+ * @param {import('#lib/types.js').BusinessProfile | null} [profile]
+ * @returns {ScheduleFormData}
+ */
+export function createScheduleFormData(profile = null) {
   return {
     client_id: '',
     name: '',
@@ -93,10 +110,9 @@ export function createScheduleFormData() {
     schedule_day: 1,
     schedule_month: 1,
     quarter_month: 1,
-    currency_code: 'USD',
-    payment_terms_days: 30,
+    ...clientScheduleDefaults(null, profile),
     notes: '',
-    line_items: [],
+    line_items: [createLineItem()],
     is_active: true,
     tax_enabled: null,
     tax_rate: '',
@@ -126,7 +142,7 @@ export function createScheduleFormDataFromSchedule(schedule) {
     payment_terms_days: schedule.payment_terms_days,
     notes: schedule.notes || '',
     // Copies of each item, so edits abandoned by Cancel never reach the schedule shown on the page.
-    line_items: (schedule.line_items || []).map((item) => ({ ...item })),
+    line_items: schedule.line_items?.length ? schedule.line_items.map((item) => ({ ...item })) : [createLineItem()],
     is_active: schedule.is_active,
     tax_enabled: schedule.tax_enabled,
     tax_rate: schedule.tax_rate || '',
@@ -147,8 +163,9 @@ export function createScheduleFormDataFromSchedule(schedule) {
  * dropped rather than relying on the server to ignore them.
  *
  * @param {ScheduleFormData} formData
+ * @param {Array<Record<string, unknown>>} lineItems the form's rows as read by readLineItems
  */
-export function buildSchedulePayload(formData) {
+export function buildSchedulePayload(formData, lineItems) {
   return {
     client_id: Number(formData.client_id),
     name: formData.name,
@@ -160,7 +177,7 @@ export function buildSchedulePayload(formData) {
     payment_terms_days: Number(formData.payment_terms_days),
     notes: formData.use_default_notes ? '' : formData.notes,
     use_default_notes: !!formData.use_default_notes,
-    line_items: formData.line_items,
+    line_items: lineItems,
     show_payment_instructions: !!formData.show_payment_instructions,
     selected_payment_methods: formData.selected_payment_methods || [],
     auto_email_enabled: !!formData.auto_email_enabled,

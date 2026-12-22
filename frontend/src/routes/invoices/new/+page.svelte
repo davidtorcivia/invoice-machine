@@ -6,6 +6,7 @@
   import { page } from '$app/state';
   import { clientsApi, invoicesApi, profileApi } from '#lib/api.js';
   import { buildClientPayload, createClientDraft } from '#lib/clients/config.js';
+  import { createLineItem, focusLineItem, readLineItems } from '#lib/invoices/lineItems.js';
   import { parseJsonArray, stringifyJsonArray } from '#lib/json.js';
   import { localToday, toast } from '#lib/stores.js';
   import { createUnsavedGuard } from '#lib/unsavedGuard.js';
@@ -23,14 +24,13 @@
   /**
    * @typedef {{ id: string, name: string, instructions?: string }} PaymentMethod
    * @typedef {{ id: number|string, name?: string, business_name?: string, preferred_currency?: string, payment_terms_days?: number, tax_enabled?: boolean | null, tax_rate?: string|number, tax_name?: string }} ClientSummary
-   * @typedef {{ description: string, quantity: number, unit_price: string, unit_type: string }} InvoiceItemDraft
    * @typedef {{ name: string, business_name: string, email: string, phone: string, address_line1: string, city: string, state: string, postal_code: string, payment_terms_days: string | number }} NewClientDraft
    */
 
   /** @type {ClientSummary[]} */
   let clients = $state([]);
   let profile = $state(/** @type {import('#lib/types.js').BusinessProfile|null} */ (null));
-  let loading = $state(false);
+  let loading = $state(true);
   let saving = $state(false);
 
   /** @type {number|''} */
@@ -51,8 +51,8 @@
   let taxRate = $state('');
   let taxName = $state('Tax');
 
-  /** @type {InvoiceItemDraft[]} */
-  let items = $state([{ description: '', quantity: 1, unit_price: '', unit_type: 'qty' }]);
+  /** @type {import('#lib/invoices/lineItems.js').LineItemDraft[]} */
+  let items = $state([createLineItem()]);
 
   const guard = createUnsavedGuard(() =>
     JSON.stringify({
@@ -92,7 +92,10 @@
   });
 
   onMount(async () => {
-    await Promise.all([loadClients(), loadProfile()]);
+    // In this order: business defaults arriving second would replace the currency and
+    // terms of a client preselected by the URL.
+    await loadProfile();
+    await loadClients();
     // After the effect applies a preselected client's defaults.
     await tick();
     guard.snapshot();
@@ -123,7 +126,8 @@
       if (loaded.default_payment_terms_days != null) paymentTermsDays = loaded.default_payment_terms_days;
       if (loaded.default_currency_code) currencyCode = loaded.default_currency_code;
       if (loaded.default_tax_enabled) taxEnabled = true;
-      if (loaded.default_tax_rate) taxRate = loaded.default_tax_rate;
+      // Number() drops padding: 10.00 shows as 10.
+      taxRate = `${Number(loaded.default_tax_rate) || ''}`;
       if (loaded.default_tax_name) taxName = loaded.default_tax_name;
     } catch (error) {
       console.error('Failed to load profile');
@@ -168,9 +172,10 @@
       return;
     }
 
-    const validItems = items.filter(item => item.description.trim() && Number.isFinite(parseFloat(item.unit_price)));
-    if (validItems.length === 0) {
-      toast.error('Please add at least one line item with a description and price');
+    const { items: lineItems, error: itemError } = readLineItems(items);
+    if (itemError) {
+      toast.error(itemError.message);
+      focusLineItem(itemError);
       return;
     }
 
@@ -188,14 +193,9 @@
         show_payment_instructions: showPaymentInstructions,
         selected_payment_methods: stringifyJsonArray(selectedPaymentMethods),
         tax_enabled: taxEnabled ? 1 : 0,
-        tax_rate: taxEnabled && taxRate ? parseFloat(taxRate) : 0,
+        tax_rate: taxEnabled && taxRate ? Number(taxRate) : 0,
         tax_name: taxName || 'Tax',
-        items: validItems.map(item => ({
-          description: item.description,
-          quantity: Number(item.quantity) || 1,
-          unit_type: item.unit_type || 'qty',
-          unit_price: parseFloat(item.unit_price) || 0,
-        })),
+        items: lineItems,
       };
 
       if (invoiceNumberOverride.trim()) {
@@ -297,7 +297,7 @@
         checkboxLabel="Apply Tax"
         enabledHint="Tax will be calculated on the subtotal and shown on the invoice."
         disabledHint={profile?.default_tax_enabled
-          ? `Enable tax to add a tax line to this invoice. Default tax (${profile.default_tax_rate}%) is configured in Settings.`
+          ? `Enable tax to add a tax line to this invoice. Default tax (${Number(profile.default_tax_rate)}%) is configured in Settings.`
           : 'Enable tax to add a tax line to this invoice.'}
       />
 

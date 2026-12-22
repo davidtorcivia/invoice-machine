@@ -109,7 +109,9 @@ function formatApiError(data, response) {
     if (typeof first === 'string' && first) return first;
     if (first && typeof first === 'object' && typeof first.msg === 'string') {
       const loc = Array.isArray(first.loc) ? first.loc : [];
-      return loc.length > 1 ? `${loc[loc.length - 1]}: ${first.msg}` : first.msg;
+      // Pydantic prefixes messages raised by our own validators.
+      const message = first.msg.replace(/^Value error, /, '');
+      return loc.length > 1 ? `${loc[loc.length - 1]}: ${message}` : message;
     }
   }
   if (typeof data?.message === 'string' && data.message) return data.message;
@@ -318,22 +320,6 @@ export const invoicesApi = {
       page: params.page || 1,
       per_page: params.per_page || 25,
     })),
-
-  /** @param {number | string} id @param {{description?: string, quantity?: number, unit_type?: string, unit_price?: string | number, sort_order?: number}} item */
-  addItem: (id, item) =>
-    post(`/invoices/${id}/items`, {
-      description: item.description,
-      quantity: item.quantity,
-      unit_type: item.unit_type || 'qty',
-      unit_price: item.unit_price,
-      sort_order: item.sort_order || 0,
-    }),
-
-  /** @param {number | string} id @param {number | string} itemId @param {Record<string, unknown>} data */
-  updateItem: (id, itemId, data) => put(`/invoices/${id}/items/${itemId}`, data),
-
-  /** @param {number | string} id @param {number | string} itemId */
-  deleteItem: (id, itemId) => del(`/invoices/${id}/items/${itemId}`),
 
   /** @param {number | string} id */
   generatePdf: (id) => post(`/invoices/${id}/generate-pdf`),
