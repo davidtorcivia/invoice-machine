@@ -573,6 +573,19 @@ await clickAt('[role=dialog] #name');
 const scheduleClick = await evaluate(`document.querySelector('[role=dialog]')
   ? document.activeElement.id : 'the dialog closed'`);
 check('clicking a schedule field keeps its dialog open', scheduleClick === 'name', String(scheduleClick));
+
+// The dialog takes Escape before anything inside it, so closing the list lost the form.
+await evaluate(`document.querySelector('#item-desc-0').focus()`);
+await pressKey('ArrowDown', 40);
+const expanded = `document.querySelector('#item-desc-0')?.getAttribute('aria-expanded')`;
+const pastLines = await evaluate(expanded);
+await pressKey('Escape', 27);
+const afterEscape = await evaluate(expanded);
+check(
+  'Escape closes the past line items, not the dialog around them',
+  pastLines === 'true' && afterEscape === 'false',
+  `${pastLines}, then ${afterEscape}`,
+);
 await evaluate(`(${setField})('#name', 'Empty schedule')`);
 await evaluate(`(${setField})('#client', '${clientId}')`);
 await evaluate(clickButton('Create Schedule'));
@@ -628,6 +641,52 @@ check(
   /^\/invoices\/new \| item-price-1 \| .*Line 2/s.test(halfFilled),
   String(halfFilled).replace(/\s+/g, ' '),
 );
+
+// A copy starts as a clean form: the client's defaults must not replace what was
+// copied, and nothing may exist until the form is submitted.
+await goto(`/invoices/${invoiceId}`);
+await evaluate(`[...document.querySelectorAll('.page-actions a')].find((a) => a.textContent.trim() === 'Duplicate')?.click()`);
+await sleep(1500);
+const copied = await evaluate(`(() => {
+  const value = (selector) => document.querySelector(selector)?.value;
+  return [location.search, value('#client'), value('#item-desc-1'), value('#item-price-1'), value('#invoice-number')].join(' | ');
+})()`);
+check(
+  'Duplicate opens a prefilled new invoice',
+  copied === `?from=${invoiceId} | ${clientId} | Hosting | 250.00 | `,
+  String(copied),
+);
+
+// Enter picks the highlighted past line; it must not submit the form around it.
+await evaluate(clickButton('Add Item'));
+await sleep(200);
+await evaluate(`document.querySelector('#item-desc-2').focus()`);
+await send('Input.insertText', { text: 'consult' }, sessionId);
+await sleep(1000);
+await press('ArrowDown', 'ArrowDown', 40);
+await press('Enter', 'Enter', 13);
+const reused = await evaluate(`[
+  location.pathname,
+  document.activeElement.id,
+  document.querySelector('#item-desc-2').value,
+  document.querySelector('#item-price-2').value,
+  document.querySelector('#item-desc-2').getAttribute('aria-expanded'),
+].join(' | ')`);
+drainEvents();
+check(
+  'choosing a past line item fills in its price',
+  reused === '/invoices/new | item-desc-2 | Consulting | 150.00 | false',
+  String(reused),
+);
+
+await evaluate(`document.querySelector('form').requestSubmit()`);
+await sleep(1500);
+const duplicate = await evaluate(`(async () => {
+  const saved = await fetch('/api' + location.pathname).then((r) => r.json());
+  return [saved.id !== ${invoiceId}, saved.status, saved.items?.length, saved.total, saved.amount_paid].join(' | ');
+})()`);
+drainEvents();
+check('saving the copy creates a separate draft', duplicate === 'true | draft | 3 | 1900.00 | 0', String(duplicate));
 
 // The cards are buttons, which do not inherit the theme's text colour by default.
 await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] }, sessionId);

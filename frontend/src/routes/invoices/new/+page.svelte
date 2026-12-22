@@ -6,7 +6,7 @@
   import { page } from '$app/state';
   import { clientsApi, invoicesApi, profileApi } from '#lib/api.js';
   import { buildClientPayload, createClientDraft } from '#lib/clients/config.js';
-  import { createLineItem, focusLineItem, readLineItems } from '#lib/invoices/lineItems.js';
+  import { createLineItem, focusLineItem, lineItemDraft, readLineItems } from '#lib/invoices/lineItems.js';
   import { parseJsonArray, stringifyJsonArray } from '#lib/json.js';
   import { localToday, toast } from '#lib/stores.js';
   import { createUnsavedGuard } from '#lib/unsavedGuard.js';
@@ -91,18 +91,24 @@
     payment_terms_days: 30,
   });
 
+  // What a copy (?from=<id>) could not carry over, or that nothing was copied.
+  let copyNotice = $state('');
+  let copyFailed = $state(false);
+
   onMount(async () => {
     // In this order: business defaults arriving second would replace the currency and
     // terms of a client preselected by the URL.
     await loadProfile();
     await loadClients();
+    const from = page.url.searchParams.get('from');
+    if (from) await copyFrom(from);
+    loading = false;
     // After the effect applies a preselected client's defaults.
     await tick();
     guard.snapshot();
   });
 
   async function loadClients() {
-    loading = true;
     try {
       clients = await clientsApi.list();
       // Preselect a client when arriving from a client page (?client=<id>).
@@ -112,8 +118,44 @@
       }
     } catch (error) {
       toast.error(error.message || 'Failed to load clients');
-    } finally {
-      loading = false;
+    }
+  }
+
+  /** Fill the form from another invoice or quote. Nothing is saved until it is submitted. */
+  async function copyFrom(id) {
+    let source;
+    try {
+      source = await invoicesApi.get(encodeURIComponent(id));
+    } catch (error) {
+      copyFailed = true;
+      copyNotice = `Nothing was copied: ${error.message || 'the document could not be loaded'}. If it is in the trash, restore it first and duplicate it again.`;
+      return;
+    }
+
+    isQuote = source.document_type === 'quote';
+    paymentTermsDays = source.payment_terms_days;
+    currencyCode = source.currency_code;
+    showPaymentInstructions = source.show_payment_instructions !== false;
+    selectedPaymentMethods = parseJsonArray(source.selected_payment_methods);
+    notes = source.notes || '';
+    useDefaultNotes = !!notes && notes === profile?.default_notes;
+    taxEnabled = !!source.tax_enabled;
+    if (taxEnabled) {
+      taxRate = `${Number(source.tax_rate) || ''}`;
+      taxName = source.tax_name || 'Tax';
+    }
+    if (source.items?.length) items = source.items.map(lineItemDraft);
+
+    copyNotice = `Copied from ${isQuote ? 'quote' : 'invoice'} #${source.invoice_number}. Nothing is saved until you create it.`;
+    if (source.client_reference) {
+      copyNotice += ` The reference ${source.client_reference} was left out; enter it again if it still applies.`;
+    }
+    if (clients.some((c) => c.id === source.client_id)) {
+      // Counts as applied, or the client's defaults would replace the copied values.
+      appliedClientId = source.client_id;
+      clientId = source.client_id;
+    } else if (source.client_id) {
+      copyNotice += ` ${source.client_business || source.client_name} is no longer in your client list. Restore the client from the trash, or choose another client.`;
     }
   }
 
@@ -274,6 +316,10 @@
     </div>
   {:else}
     <form onsubmit={preventDefault(saveInvoice)} class="form-layout">
+      {#if copyNotice}
+        <p class="copy-notice" class:failed={copyFailed} role={copyFailed ? 'alert' : 'status'}>{copyNotice}</p>
+      {/if}
+
       <InvoiceDocumentTypeCard bind:isQuote />
 
       <InvoiceClientDetailsCard
@@ -288,7 +334,7 @@
         {openClientModal}
       />
 
-      <InvoiceLineItemsCard bind:items {taxEnabled} {taxRate} {taxName} {currencyCode} />
+      <InvoiceLineItemsCard bind:items {taxEnabled} {taxRate} {taxName} {currencyCode} {clientId} />
 
       <InvoiceTaxCard
         bind:taxEnabled
@@ -361,6 +407,20 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-6);
+  }
+
+  .copy-notice {
+    margin: 0;
+    padding: var(--space-3) var(--space-4);
+    border-radius: var(--radius-md);
+    background: var(--color-info-light);
+    color: var(--color-info-text);
+    overflow-wrap: anywhere;
+  }
+
+  .copy-notice.failed {
+    background: var(--color-warning-light);
+    color: var(--color-warning-text);
   }
 
   .form-actions {

@@ -253,6 +253,12 @@ POST /api/invoices/{quote_id}/convert
 ```
 All fields optional; the body can be omitted. Returns `201` with the new draft invoice. The quote is kept, and the two are linked through `converted_to_invoice_id` and `converted_from_invoice_id`. A quote converts only once: a second attempt returns `400`.
 
+### Duplicate an invoice or quote
+```
+POST /api/invoices/{id}/duplicate
+```
+Optional body: `{"issue_date": "2025-07-01"}` (default: today). Returns `201` with a new draft: same client, type, line items, tax, currency, payment terms, notes and payment instructions, with its own number and no payments. `client_reference` is not copied. Returns `400` if the client is in the trash.
+
 ---
 
 ## Line Items

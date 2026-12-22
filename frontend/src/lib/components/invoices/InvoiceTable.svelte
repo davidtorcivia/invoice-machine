@@ -107,6 +107,9 @@
                   <Icon name="check" size="sm" />
                 </button>
               {/if}
+              <a class="btn btn-ghost btn-icon btn-sm duplicate-link" href="/invoices/new?from={invoice.id}" onclick={(event) => event.stopPropagation()} title="Duplicate" aria-label="Duplicate {invoice.document_type === 'quote' ? 'quote' : 'invoice'} {invoice.invoice_number}">
+                <Icon name="copy" size="sm" />
+              </a>
               <button class="btn btn-ghost btn-icon btn-sm" onclick={(event) => { event.stopPropagation(); ondelete?.(invoice); }} title="Delete" aria-label="Delete invoice {invoice.invoice_number}">
                 <Icon name="trash" size="sm" />
               </button>
@@ -201,6 +204,11 @@
 
   @media (max-width: 1365px) {
     .items-col {
+      display: none;
+    }
+
+    /* No column left to give up the width; the invoice page has the same action. */
+    .duplicate-link {
       display: none;
     }
   }

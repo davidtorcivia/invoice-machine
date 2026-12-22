@@ -28,6 +28,10 @@
       <Icon name="pencil" size="sm" />
       Edit
     </a>
+    <a href="/invoices/new?from={invoiceId}" class="btn btn-secondary">
+      <Icon name="copy" size="sm" />
+      Duplicate
+    </a>
     <button class="btn btn-secondary" onclick={() => ongeneratepdf?.()} disabled={generatingPdf}>
       <Icon name="refresh" size="sm" />
       {generatingPdf ? 'Generating...' : 'Generate PDF'}

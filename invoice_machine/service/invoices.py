@@ -490,6 +490,32 @@ async def _replace_items(session: AsyncSession, invoice: Invoice, items: list[di
     await session.flush()
 
 
+def _copied_fields(source: Invoice) -> dict:
+    """create_invoice arguments a new document takes from the one it is made from."""
+    return {
+        "client_id": source.client_id,
+        "currency_code": source.currency_code,
+        "notes": source.notes,
+        "show_payment_instructions": bool(source.show_payment_instructions),
+        "selected_payment_methods": source.selected_payment_methods,
+        # The tax snapshot, not today's defaults: a converted quote must bill what the
+        # client accepted, and a copy must match the document it was copied from.
+        "tax_enabled": bool(source.tax_enabled),
+        "tax_rate": source.tax_rate,
+        "tax_name": source.tax_name,
+        "items": [
+            {
+                "description": item.description,
+                "quantity": item.quantity,
+                "unit_type": item.unit_type,
+                "unit_price": item.unit_price,
+                "sort_order": item.sort_order,
+            }
+            for item in source.items
+        ],
+    }
+
+
 def _invoice_filters(
     today: date,
     status: str | None,
@@ -884,40 +910,20 @@ class InvoiceService:
                 f"{quote.converted_to_invoice_id}"
             )
 
-        items = [
-            {
-                "description": item.description,
-                "quantity": item.quantity,
-                "unit_type": item.unit_type,
-                "unit_price": item.unit_price,
-                "sort_order": item.sort_order,
-            }
-            for item in quote.items
-        ]
         # The quote's rate converts into the base currency of its day.
         base = (await BusinessProfile.get_or_create(session)).default_currency_code or "USD"
         same_base = (quote.base_currency_code or "").upper() == base.upper()
 
         invoice = await InvoiceService.create_invoice(
             session,
-            client_id=quote.client_id,
+            **_copied_fields(quote),
             issue_date=issue_date,
             payment_terms_days=(
                 payment_terms_days if payment_terms_days is not None else quote.payment_terms_days
             ),
-            currency_code=quote.currency_code,
-            notes=quote.notes,
-            items=items,
             document_type="invoice",
             client_reference=quote.client_reference,
-            show_payment_instructions=bool(quote.show_payment_instructions),
-            selected_payment_methods=quote.selected_payment_methods,
             invoice_number_override=invoice_number_override,
-            # Carry the quote's tax snapshot so the amount the client accepted is
-            # the amount they are billed, even if the defaults have since changed.
-            tax_enabled=bool(quote.tax_enabled),
-            tax_rate=quote.tax_rate,
-            tax_name=quote.tax_name,
             exchange_rate=quote.exchange_rate if same_base else None,
             converted_from_invoice_id=quote.id,
             from_stored=True,
@@ -936,6 +942,38 @@ class InvoiceService:
         await session.commit()
         await session.refresh(invoice)
         return invoice
+
+    @staticmethod
+    async def duplicate_invoice(
+        session: AsyncSession, invoice_id: int, issue_date: date | None = None
+    ) -> Invoice | None:
+        """Create a draft like an existing invoice or quote, dated today by default.
+
+        The client reference stays behind: a purchase order usually covers one job, and
+        a bill quoting a spent one is refused or booked against the wrong order.
+
+        Returns None if the source does not exist; raises ValueError if its client is
+        in the trash.
+        """
+        source = await InvoiceService.get_invoice(session, invoice_id)
+        if source is None:
+            return None
+        if source.client_id is not None:
+            client = await session.get(Client, source.client_id)
+            if client is not None and client.deleted_at is not None:
+                raise ValueError(
+                    f"{client.display_name} is in the trash. Restore the client first, "
+                    f"then duplicate {source.invoice_number}."
+                )
+
+        return await InvoiceService.create_invoice(
+            session,
+            **_copied_fields(source),
+            issue_date=issue_date,
+            payment_terms_days=source.payment_terms_days,
+            document_type=source.document_type,
+            from_stored=True,
+        )
 
     @staticmethod
     async def delete_invoice(session: AsyncSession, invoice_id: int) -> bool:
