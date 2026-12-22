@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from invoice_machine.api.schemas import RecordId
 from invoice_machine.database import get_session
 from invoice_machine.presenters import serialize_payment_ledger
 from invoice_machine.rate_limit import limiter
@@ -70,7 +71,7 @@ class InvoicePaymentsResponse(BaseModel):
 @limiter.limit("120/minute")
 async def list_invoice_payments(
     request: Request,
-    invoice_id: int,
+    invoice_id: RecordId,
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     """List payments recorded against an invoice."""
@@ -95,7 +96,7 @@ async def _payments_response(session: AsyncSession, invoice_id: int) -> dict:
 @limiter.limit("60/minute")
 async def record_payment(
     request: Request,
-    invoice_id: int,
+    invoice_id: RecordId,
     data: PaymentCreate,
     session: AsyncSession = Depends(get_session),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
@@ -139,7 +140,7 @@ async def record_payment(
 @limiter.limit("60/minute")
 async def update_payment(
     request: Request,
-    payment_id: int,
+    payment_id: RecordId,
     data: PaymentUpdate,
     session: AsyncSession = Depends(get_session),
 ) -> dict:
@@ -162,7 +163,7 @@ async def update_payment(
 @limiter.limit("60/minute")
 async def delete_payment(
     request: Request,
-    payment_id: int,
+    payment_id: RecordId,
     session: AsyncSession = Depends(get_session),
 ):
     """Delete a recorded payment and resync the invoice balance."""
@@ -185,7 +186,7 @@ class PaymentLinkResponse(BaseModel):
 @limiter.limit("30/hour")
 async def create_payment_link(
     request: Request,
-    invoice_id: int,
+    invoice_id: RecordId,
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     """Give an invoice its permanent pay link, creating it on first use."""
@@ -262,7 +263,9 @@ async def create_payment_link(
 @limiter.limit("30/minute")
 async def aging_report(
     request: Request,
-    as_of: date | None = Query(None, description="Report date (defaults to today, UTC)"),
+    as_of: date | None = Query(
+        None, description="Report date (defaults to today, business timezone)"
+    ),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     """Accounts-receivable aging by overdue bucket, grouped per currency."""

@@ -86,7 +86,9 @@ def _profile_schema_fields() -> set[str]:
 
 SERIALIZED = {
     "BusinessProfile": _profile_schema_fields,
-    "Invoice": lambda: presenters.serialize_invoice(_sample_invoice(), json_ready=True),
+    "Invoice": lambda: presenters.serialize_invoice(
+        _sample_invoice(), today=datetime.date(2026, 1, 1), json_ready=True
+    ),
     "InvoiceItem": lambda: presenters.serialize_invoice_item(
         InvoiceItem(
             id=1,

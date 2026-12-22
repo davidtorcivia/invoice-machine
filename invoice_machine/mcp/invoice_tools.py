@@ -10,6 +10,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from invoice_machine.presenters import dump_json_list, serialize_invoice, serialize_invoice_item
 from invoice_machine.service.invoices import InvoiceService
+from invoice_machine.service.reminders import business_today
 from invoice_machine.utils import utc_now
 
 from .annotations import ADDITIVE, ADDITIVE_IDEMPOTENT, DESTRUCTIVE, READ_ONLY, UPDATE
@@ -31,7 +32,8 @@ async def list_invoices(
     List invoices with optional filters. Summary info only, no line items.
 
     Args:
-        status: Filter by status (draft, sent, paid, overdue, cancelled)
+        status: Filter by status (draft, sent, paid, overdue, cancelled). "overdue"
+            includes sent invoices already past due; "sent" leaves those out
         document_type: Filter by type ("invoice" or "quote")
         from_date: Filter from this date (ISO format, e.g. 2025-01-15)
         to_date: Filter to this date (ISO format)
@@ -51,11 +53,13 @@ async def list_invoices(
             limit=limit,
         )
 
+        today = await business_today(session)
         return cast(
             list[InvoiceOut],
             [
                 serialize_invoice(
                     invoice,
+                    today=today,
                     include_items=False,
                     include_formatted_total=True,
                     json_ready=True,
@@ -77,6 +81,7 @@ async def get_invoice(invoice_id: int) -> InvoiceOut:
             InvoiceOut,
             serialize_invoice(
                 invoice,
+                today=await business_today(session),
                 include_items=True,
                 include_formatted_total=True,
                 json_ready=True,
@@ -147,6 +152,7 @@ async def create_invoice(
             InvoiceOut,
             serialize_invoice(
                 invoice,
+                today=await business_today(session),
                 include_items=True,
                 include_formatted_total=True,
                 json_ready=True,
@@ -174,6 +180,8 @@ async def update_invoice(
     Update invoice or quote fields.
 
     Note: Changing issue_date will regenerate the invoice_number based on the new date.
+    The due date moves with it only if it was issue date + payment terms; an agreed
+    due date stays.
 
     Args:
         issue_date: New issue date (ISO format) - changes invoice number!
@@ -225,6 +233,7 @@ async def update_invoice(
             InvoiceOut,
             serialize_invoice(
                 invoice,
+                today=await business_today(session),
                 include_items=False,
                 include_formatted_total=True,
                 json_ready=True,
@@ -266,6 +275,7 @@ async def convert_quote_to_invoice(
             "success": True,
             "invoice": serialize_invoice(
                 invoice,
+                today=await business_today(session),
                 include_items=True,
                 include_formatted_total=True,
                 json_ready=True,

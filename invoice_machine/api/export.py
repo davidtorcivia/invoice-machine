@@ -1,5 +1,6 @@
 """CSV export endpoints for accounting/tax-time workflows."""
 
+from collections.abc import AsyncIterator
 from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -10,9 +11,23 @@ from invoice_machine.database import get_session
 from invoice_machine.rate_limit import limiter
 from invoice_machine.service.books_machine import build_books_machine_bundle
 from invoice_machine.service.export import EXPORT_KINDS, export_csv
-from invoice_machine.utils import utc_now
+from invoice_machine.service.reminders import business_today
 
 router = APIRouter(prefix="/api/export", tags=["export"])
+
+_ROWS_PER_CHUNK = 500
+
+
+async def _batched(rows: AsyncIterator[str]) -> AsyncIterator[str]:
+    """Join rows into larger chunks: each chunk crosses every middleware on its own."""
+    buffer: list[str] = []
+    async for row in rows:
+        buffer.append(row)
+        if len(buffer) >= _ROWS_PER_CHUNK:
+            yield "".join(buffer)
+            buffer.clear()
+    if buffer:
+        yield "".join(buffer)
 
 
 @router.get("/books-machine.json")
@@ -20,7 +35,7 @@ router = APIRouter(prefix="/api/export", tags=["export"])
 async def export_books_machine(request: Request, session: AsyncSession = Depends(get_session)):
     """Download every record as a Books Machine import bundle."""
     bundle = await build_books_machine_bundle(session)
-    filename = f"books-machine-import-{utc_now().date().isoformat()}.json"
+    filename = f"books-machine-import-{(await business_today(session)).isoformat()}.json"
     return JSONResponse(
         bundle,
         headers={
@@ -59,9 +74,9 @@ async def export_kind_csv(
         document_type=document_type,
     )
 
-    filename = f"{kind}-{utc_now().date().isoformat()}.csv"
+    filename = f"{kind}-{(await business_today(session)).isoformat()}.csv"
     return StreamingResponse(
-        rows,
+        _batched(rows),
         media_type="text/csv; charset=utf-8",
         headers={
             "Content-Disposition": f'attachment; filename="{filename}"',

@@ -4,9 +4,10 @@ from datetime import datetime
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from invoice_machine.api.schemas import MAX_PAGE, RecordId
 from invoice_machine.database import Client, get_session
 from invoice_machine.rate_limit import limiter
 from invoice_machine.service.clients import ClientService
@@ -41,6 +42,12 @@ class ClientSchema(BaseModel):
     deleted_at: datetime | None = None
 
     model_config = ConfigDict(from_attributes=True)
+
+    @field_validator("tax_rate", mode="before")
+    @classmethod
+    def convert_tax_rate(cls, v):
+        """The column is a Decimal; without this one client with a rate fails every list."""
+        return None if v is None else str(v)
 
 
 class ClientCreate(BaseModel):
@@ -122,7 +129,7 @@ async def list_clients_paginated(
     include_deleted: bool = Query(False, description="Include soft-deleted clients"),
     sort_by: str = Query("created_at"),
     sort_dir: str = Query("desc", pattern="^(asc|desc)$"),
-    page: int = Query(1, ge=1),
+    page: int = Query(1, ge=1, le=MAX_PAGE),
     per_page: int = Query(24, ge=1, le=100),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
@@ -156,14 +163,17 @@ async def create_client(
     session: AsyncSession = Depends(get_session),
 ) -> Client:
     """Create new client."""
-    return await ClientService.create_client(session, **client_data.model_dump())
+    try:
+        return await ClientService.create_client(session, **client_data.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
 @router.get("/{client_id}", response_model=ClientSchema)
 @limiter.limit("120/minute")
 async def get_client(
     request: Request,
-    client_id: int,
+    client_id: RecordId,
     session: AsyncSession = Depends(get_session),
 ) -> Client:
     """Get client by ID."""
@@ -177,14 +187,17 @@ async def get_client(
 @limiter.limit("60/hour")
 async def update_client(
     request: Request,
-    client_id: int,
+    client_id: RecordId,
     updates: ClientUpdate,
     session: AsyncSession = Depends(get_session),
 ) -> Client:
     """Update client."""
-    client = await ClientService.update_client(
-        session, client_id, **updates.model_dump(exclude_unset=True)
-    )
+    try:
+        client = await ClientService.update_client(
+            session, client_id, **updates.model_dump(exclude_unset=True)
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
     if not client:
         raise HTTPException(status_code=404, detail="Client not found")
     return client
@@ -194,7 +207,7 @@ async def update_client(
 @limiter.limit("30/hour")
 async def delete_client(
     request: Request,
-    client_id: int,
+    client_id: RecordId,
     session: AsyncSession = Depends(get_session),
 ):
     """Delete client (soft delete)."""
@@ -207,7 +220,7 @@ async def delete_client(
 @limiter.limit("30/hour")
 async def restore_client(
     request: Request,
-    client_id: int,
+    client_id: RecordId,
     session: AsyncSession = Depends(get_session),
 ) -> Client:
     """Restore deleted client."""

@@ -7,11 +7,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from invoice_machine.api.schemas import LineItemCreate
+from invoice_machine.api.schemas import MAX_DB_INTEGER, MAX_PAGE, LineItemCreate, RecordId
 from invoice_machine.database import get_session
 from invoice_machine.presenters import serialize_invoice, serialize_invoice_item
 from invoice_machine.rate_limit import limiter
+from invoice_machine.service.events import list_events
 from invoice_machine.service.invoices import InvoiceService
+from invoice_machine.service.reminders import business_today
 from invoice_machine.utils import (
     INVOICE_NUMBER_REGEX,
     confined_file,
@@ -46,6 +48,9 @@ class InvoiceSchema(BaseModel):
     client_address: str | None = None
     client_email: str | None = None
     status: str
+    # True from the day after the due date; the stored status only catches up when the
+    # daily sweep runs. Agrees with the "overdue" and "sent" list filters.
+    is_overdue: bool
     paid_at: datetime | None = None
     document_type: str = "invoice"
     client_reference: str | None = None
@@ -73,6 +78,11 @@ class InvoiceSchema(BaseModel):
     payment_link_created_at: datetime | None = None
     last_reminder_sent_at: datetime | None = None
     reminders_sent: list[int] = []
+    # When it was first emailed; null means never, or before this was recorded.
+    first_sent_at: datetime | None = None
+    quote_response: str | None = None
+    quote_responded_at: datetime | None = None
+    quote_responded_name: str | None = None
     notes: str | None = None
     pdf_path: str | None = None
     pdf_generated_at: datetime | None = None
@@ -89,11 +99,12 @@ class InvoiceSchema(BaseModel):
 class InvoiceCreate(BaseModel):
     """Invoice creation schema."""
 
-    client_id: int | None = None
+    client_id: RecordId | None = None
     issue_date: date | None = None
     due_date: date | None = None
     payment_terms_days: int | None = Field(None, ge=0, le=365)
-    currency_code: str = Field("USD", max_length=3)
+    # Omit to use the client's preferred currency, then the business default.
+    currency_code: str | None = Field(None, max_length=3)
     notes: str | None = Field(None, max_length=10000)
     document_type: str = Field("invoice", pattern="^(invoice|quote)$")
     client_reference: str | None = Field(None, max_length=100)
@@ -112,6 +123,13 @@ class InvoiceCreate(BaseModel):
     items: list[LineItemCreate] | None = Field(None, max_length=100)
 
 
+class InvoiceItemReplace(LineItemCreate):
+    """One line of a full replacement list."""
+
+    # An existing line to update; omit to create one.
+    id: RecordId | None = None
+
+
 class InvoiceUpdate(BaseModel):
     """Invoice update schema."""
 
@@ -128,6 +146,10 @@ class InvoiceUpdate(BaseModel):
     tax_rate: Decimal | None = Field(None, ge=0, le=100)
     tax_name: str | None = Field(None, max_length=50)
     exchange_rate: Decimal | None = Field(None, gt=0, le=Decimal("1000000"))
+    # The complete list: stored lines missing from it are deleted. Omit to leave the
+    # lines alone. Higher than the cap on create, because lines added one at a time
+    # can take an invoice past that and it must still be editable.
+    items: list[InvoiceItemReplace] | None = Field(None, max_length=1000)
 
 
 class InvoiceItemUpdate(BaseModel):
@@ -139,7 +161,7 @@ class InvoiceItemUpdate(BaseModel):
     # Decimal (not str) so non-numeric input is rejected at the schema with 422
     # rather than raising decimal.InvalidOperation in the service.
     unit_price: Decimal | None = Field(None, ge=0)
-    sort_order: int | None = Field(None, ge=0)
+    sort_order: int | None = Field(None, ge=0, le=MAX_DB_INTEGER)
 
 
 class BulkActionError(BaseModel):
@@ -153,7 +175,7 @@ class BulkActionRequest(BaseModel):
     """Bulk action request schema."""
 
     action: str = Field(..., pattern="^(mark_sent|mark_paid|delete)$")
-    invoice_ids: list[int] = Field(..., min_length=1, max_length=100)
+    invoice_ids: list[RecordId] = Field(..., min_length=1, max_length=100)
 
 
 class BulkActionResponse(BaseModel):
@@ -192,7 +214,7 @@ async def list_invoices(
     document_type: str | None = Query(
         None, pattern="^(invoice|quote)$", description="Filter by document type"
     ),
-    client_id: int | None = Query(None, description="Filter by client ID"),
+    client_id: RecordId | None = Query(None, description="Filter by client ID"),
     from_date: date | None = Query(None, description="Filter from this date"),
     to_date: date | None = Query(None, description="Filter to this date"),
     include_deleted: bool = Query(False, description="Include soft-deleted invoices"),
@@ -217,7 +239,8 @@ async def list_invoices(
         sort_dir=sort_dir,
         limit=limit,
     )
-    return [serialize_invoice(inv, include_items=False) for inv in invoices]
+    today = await business_today(session)
+    return [serialize_invoice(inv, today=today, include_items=False) for inv in invoices]
 
 
 @router.get("/paginated", response_model=PaginatedInvoiceResponse)
@@ -228,7 +251,7 @@ async def list_invoices_paginated(
     document_type: str | None = Query(
         None, pattern="^(invoice|quote)$", description="Filter by document type"
     ),
-    client_id: int | None = Query(None, description="Filter by client ID"),
+    client_id: RecordId | None = Query(None, description="Filter by client ID"),
     from_date: date | None = Query(None, description="Filter from this date"),
     to_date: date | None = Query(None, description="Filter to this date"),
     include_deleted: bool = Query(False, description="Include soft-deleted invoices"),
@@ -237,7 +260,7 @@ async def list_invoices_paginated(
         pattern="^(created_at|issue_date|due_date|client|invoice_number|total|status)$",
     ),
     sort_dir: str = Query("desc", pattern="^(asc|desc)$"),
-    page: int = Query(1, ge=1),
+    page: int = Query(1, ge=1, le=MAX_PAGE),
     per_page: int = Query(25, ge=1, le=100),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
@@ -257,9 +280,10 @@ async def list_invoices_paginated(
     )
 
     total_pages = (total + per_page - 1) // per_page if total > 0 else 0
+    today = await business_today(session)
 
     return {
-        "items": [serialize_invoice(inv, include_items=False) for inv in items],
+        "items": [serialize_invoice(inv, today=today, include_items=False) for inv in items],
         "pagination": {
             "page": page,
             "per_page": per_page,
@@ -331,32 +355,32 @@ async def create_invoice(
         await session.rollback()
         raise HTTPException(status_code=400, detail=str(e))
 
-    return serialize_invoice(invoice)
+    return serialize_invoice(invoice, today=await business_today(session))
 
 
 @router.get("/{invoice_id}", response_model=InvoiceSchema)
 @limiter.limit("120/minute")
 async def get_invoice(
     request: Request,
-    invoice_id: int,
+    invoice_id: RecordId,
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     """Get invoice by ID with items."""
     invoice = await InvoiceService.get_invoice(session, invoice_id)
     if not invoice:
         raise HTTPException(status_code=404, detail="Invoice not found")
-    return serialize_invoice(invoice)
+    return serialize_invoice(invoice, today=await business_today(session))
 
 
 @router.put("/{invoice_id}", response_model=InvoiceSchema)
 @limiter.limit("120/minute")
 async def update_invoice(
     request: Request,
-    invoice_id: int,
+    invoice_id: RecordId,
     updates: InvoiceUpdate,
     session: AsyncSession = Depends(get_session),
 ) -> dict:
-    """Update invoice."""
+    """Update invoice, all in one transaction, optionally replacing its line items."""
     try:
         invoice = await InvoiceService.update_invoice(
             session,
@@ -368,7 +392,7 @@ async def update_invoice(
         raise HTTPException(status_code=400, detail=str(e))
     if not invoice:
         raise HTTPException(status_code=404, detail="Invoice not found")
-    return serialize_invoice(invoice)
+    return serialize_invoice(invoice, today=await business_today(session))
 
 
 class QuoteConvertRequest(BaseModel):
@@ -385,7 +409,7 @@ class QuoteConvertRequest(BaseModel):
 @limiter.limit("60/hour")
 async def convert_quote(
     request: Request,
-    invoice_id: int,
+    invoice_id: RecordId,
     data: QuoteConvertRequest | None = None,
     session: AsyncSession = Depends(get_session),
 ) -> dict:
@@ -405,14 +429,36 @@ async def convert_quote(
 
     if invoice is None:
         raise HTTPException(status_code=404, detail="Quote not found")
-    return serialize_invoice(invoice)
+    return serialize_invoice(invoice, today=await business_today(session))
+
+
+class InvoiceEventSchema(BaseModel):
+    """One entry of an invoice's activity history."""
+
+    id: int
+    type: str
+    detail: dict
+    created_at: datetime
+
+
+@router.get("/{invoice_id}/events", response_model=list[InvoiceEventSchema])
+@limiter.limit("120/minute")
+async def list_invoice_events(
+    request: Request,
+    invoice_id: RecordId,
+    session: AsyncSession = Depends(get_session),
+) -> list[dict]:
+    """What has happened to an invoice, newest first."""
+    if not await InvoiceService.get_invoice(session, invoice_id):
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    return await list_events(session, invoice_id)
 
 
 @router.delete("/{invoice_id}", status_code=204)
 @limiter.limit("60/minute")
 async def delete_invoice(
     request: Request,
-    invoice_id: int,
+    invoice_id: RecordId,
     session: AsyncSession = Depends(get_session),
 ):
     """Delete invoice (soft delete)."""
@@ -425,7 +471,7 @@ async def delete_invoice(
 @limiter.limit("60/minute")
 async def restore_invoice(
     request: Request,
-    invoice_id: int,
+    invoice_id: RecordId,
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     """Restore deleted invoice."""
@@ -436,14 +482,14 @@ async def restore_invoice(
     invoice = await InvoiceService.get_invoice(session, invoice_id)
     if not invoice:
         raise HTTPException(status_code=404, detail="Invoice not found")
-    return serialize_invoice(invoice)
+    return serialize_invoice(invoice, today=await business_today(session))
 
 
 @router.post("/{invoice_id}/items", response_model=InvoiceItemSchema, status_code=201)
 @limiter.limit("120/minute")
 async def add_invoice_item(
     request: Request,
-    invoice_id: int,
+    invoice_id: RecordId,
     item: LineItemCreate,
     session: AsyncSession = Depends(get_session),
 ) -> dict:
@@ -471,8 +517,8 @@ async def add_invoice_item(
 @limiter.limit("120/minute")
 async def update_invoice_item(
     request: Request,
-    invoice_id: int,
-    item_id: int,
+    invoice_id: RecordId,
+    item_id: RecordId,
     updates: InvoiceItemUpdate,
     session: AsyncSession = Depends(get_session),
 ) -> dict:
@@ -494,8 +540,8 @@ async def update_invoice_item(
 @limiter.limit("120/minute")
 async def delete_invoice_item(
     request: Request,
-    invoice_id: int,
-    item_id: int,
+    invoice_id: RecordId,
+    item_id: RecordId,
     session: AsyncSession = Depends(get_session),
 ):
     """Remove line item."""
@@ -508,7 +554,7 @@ async def delete_invoice_item(
 @limiter.limit("30/hour")
 async def generate_invoice_pdf(
     request: Request,
-    invoice_id: int,
+    invoice_id: RecordId,
     session: AsyncSession = Depends(get_session),
 ):
     """Generate PDF for invoice."""
@@ -534,7 +580,7 @@ async def generate_invoice_pdf(
 @limiter.limit("60/minute")
 async def get_invoice_pdf(
     request: Request,
-    invoice_id: int,
+    invoice_id: RecordId,
     session: AsyncSession = Depends(get_session),
 ):
     """Get generated PDF for invoice, generating if needed."""

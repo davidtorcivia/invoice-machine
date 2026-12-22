@@ -50,6 +50,7 @@
  * @property {string} amount_paid              Decimal string
  * @property {string} amount_due               Decimal string, never negative
  * @property {boolean} is_partially_paid
+ * @property {boolean} is_overdue               Agrees with the overdue list filter
  * @property {string|null} exchange_rate       Rate into base_currency_code
  * @property {string|null} base_currency_code
  * @property {number|null} converted_from_invoice_id
@@ -58,6 +59,10 @@
  * @property {string|null} payment_link_created_at
  * @property {string|null} last_reminder_sent_at
  * @property {number[]} reminders_sent          Day offsets already sent
+ * @property {string|null} first_sent_at        First emailed; null is never or unknown
+ * @property {string|null} quote_response       accepted|declined
+ * @property {string|null} quote_responded_at
+ * @property {string|null} quote_responded_name
  * @property {string|null} notes
  * @property {boolean} show_payment_instructions
  * @property {string|string[]|null} selected_payment_methods

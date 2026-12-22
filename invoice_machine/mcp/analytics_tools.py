@@ -29,6 +29,9 @@ async def get_revenue_summary(
     Outstanding and overdue are point-in-time across all invoices; overdue
     counts "sent" invoices past their due date.
 
+    "paid" is everything paid so far on invoices ISSUED in the period, "received"
+    is payments DATED in it. Use received for income in a tax year or month.
+
     Args:
         from_date: Start date (ISO format, defaults to start of current year)
         to_date: End date (ISO format, defaults to today)
@@ -146,7 +149,8 @@ async def get_consolidated_summary(
     Every other money figure in this app is reported per-currency and never
     summed across currencies. This opt-in view converts each invoice using the
     exchange rate captured on it at issue time, and reports coverage: invoices
-    with no recorded rate are EXCLUDED from the totals and counted separately,
+    with no recorded rate, or a rate into a previous default currency, are
+    EXCLUDED from the totals and counted separately,
     so a partial roll-up is never mistaken for a complete one. Check
     `coverage.complete` before quoting these numbers as a full picture.
 
