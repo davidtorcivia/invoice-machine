@@ -591,6 +591,18 @@ async def test_paying_online_twice_is_still_an_overpayment(db_session):
     assert invoice.amount_paid == 200
 
 
+@pytest.mark.parametrize("change", ["cancelled", "trashed"])
+async def test_a_payment_already_recorded_is_not_refused_later(db_session, change):
+    """Stripe's two events for one checkout can arrive around a cancellation."""
+    invoice = await _sent(db_session, 100)
+    first = await _stripe(db_session, invoice.id, 100)
+    if change == "cancelled":
+        await InvoiceService.update_invoice(db_session, invoice.id, status="cancelled")
+    else:
+        await InvoiceService.delete_invoice(db_session, invoice.id)
+    assert (await _stripe(db_session, invoice.id, 100)).id == first.id
+
+
 async def test_taking_the_tax_off_lowers_a_mark_paid_placeholder(db_session):
     """No line changes, so an assistant sends no items."""
     invoice = await _sent(db_session, 1000, tax_enabled=1, tax_rate=Decimal("8.875"))

@@ -283,6 +283,13 @@ class PaymentService:
                     raise ValueError("idempotency_key was already used for another invoice")
                 return existing
 
+        # A provider event that already landed must not be recorded twice. Before the
+        # refusals below: cancelled since, the owner would be told it was not recorded.
+        if provider and external_id:
+            existing = await PaymentService.find_by_external_id(session, provider, external_id)
+            if existing is not None:
+                return existing
+
         if invoice is None or invoice.deleted_at is not None:
             return None
 
@@ -303,12 +310,6 @@ class PaymentService:
                     f"Payment of {payment_amount} exceeds the outstanding balance "
                     f"of {outstanding}. Pass allow_overpayment to record it anyway."
                 )
-
-        # A provider event that already landed must not be recorded twice.
-        if provider and external_id:
-            existing = await PaymentService.find_by_external_id(session, provider, external_id)
-            if existing is not None:
-                return existing
 
         payment = Payment(
             invoice_id=invoice_id,
