@@ -22,18 +22,23 @@
     emailRecipient = $bindable(''),
     emailSubject = $bindable(''),
     emailBody = $bindable(''), oncancel, onconfirm }: Props = $props();
+
+  // Closing would not stop a message already on its way.
+  function dismiss() {
+    if (!emailSending) oncancel?.();
+  }
 </script>
 
 {#if show}
   <div class="modal-overlay" role="presentation">
-    <button type="button" class="modal-backdrop" aria-label="Close send email dialog" onclick={() => oncancel?.()}></button>
-    <div class="modal-content email-modal" role="dialog" aria-modal="true" aria-labelledby="send-email-title" tabindex="-1" use:focusTrap={{ onEscape: () => oncancel?.() }}>
+    <button type="button" class="modal-backdrop" aria-label="Close send email dialog" onclick={dismiss}></button>
+    <div class="modal-content email-modal" role="dialog" aria-modal="true" aria-labelledby="send-email-title" tabindex="-1" use:focusTrap={{ onEscape: dismiss }}>
       <div class="modal-header">
         <h2 id="send-email-title" class="modal-title">
-          <Icon name="send" size="md" />
+          <Icon name="mail" size="md" />
           Send {documentLabel} via Email
         </h2>
-        <button class="btn btn-ghost btn-sm" aria-label="Close" onclick={() => oncancel?.()}>
+        <button class="btn btn-ghost btn-sm" aria-label="Close" onclick={dismiss} disabled={emailSending}>
           <Icon name="x" size="sm" />
         </button>
       </div>
@@ -74,13 +79,13 @@
         </div>
 
         <div class="modal-actions">
-          <button class="btn btn-ghost" onclick={() => oncancel?.()}>Cancel</button>
+          <button class="btn btn-ghost" onclick={dismiss} disabled={emailSending}>Cancel</button>
           <button class="btn btn-primary" onclick={() => onconfirm?.()} disabled={emailSending || !emailRecipient}>
             {#if emailSending}
               <span class="spinner-sm"></span>
               Sending...
             {:else}
-              <Icon name="send" size="sm" />
+              <Icon name="mail" size="sm" />
               Send Email
             {/if}
           </button>

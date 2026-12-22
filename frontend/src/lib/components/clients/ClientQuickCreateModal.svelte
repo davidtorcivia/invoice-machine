@@ -17,15 +17,19 @@
     close,
     save
   }: Props = $props();
+
+  function dismiss() {
+    if (!saving) close();
+  }
 </script>
 
 {#if show}
   <div class="modal-overlay" role="presentation">
-    <button type="button" class="modal-backdrop" aria-label="Close create client dialog" onclick={close}></button>
-    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" tabindex="-1" use:focusTrap={{ onEscape: close }}>
+    <button type="button" class="modal-backdrop" aria-label="Close create client dialog" onclick={dismiss}></button>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" tabindex="-1" use:focusTrap={{ onEscape: dismiss }}>
       <div class="modal-header">
         <h2 id="modal-title" class="modal-title">New Client</h2>
-        <button class="btn btn-ghost btn-icon btn-sm" aria-label="Close" onclick={close}>
+        <button class="btn btn-ghost btn-icon btn-sm" aria-label="Close" onclick={dismiss} disabled={saving}>
           <Icon name="x" size="md" />
         </button>
       </div>
@@ -96,9 +100,5 @@
     padding: 0;
     background: transparent;
     cursor: pointer;
-  }
-
-  :global(.modal) {
-    position: relative;
   }
 </style>

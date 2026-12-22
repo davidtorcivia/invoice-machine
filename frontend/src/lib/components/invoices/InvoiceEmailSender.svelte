@@ -3,7 +3,7 @@
   import { toast } from '#lib/stores.js';
   import SendInvoiceEmailModal from './SendInvoiceEmailModal.svelte';
 
-  let { invoiceId, invoice, documentLabel, onsent = () => {} } = $props();
+  let { invoiceId, documentLabel, onsent = () => {} } = $props();
 
   let show = $state(false);
   let emailLoading = $state(false);
@@ -16,10 +16,12 @@
   export async function open() {
     show = true;
     emailLoading = true;
-    emailRecipient = invoice?.client_email || '';
+    emailRecipient = '';
 
     try {
       const preview = await emailApi.previewEmail(invoiceId, {});
+      // The address the server itself would use, which may be newer than the invoice's copy.
+      emailRecipient = preview.recipient_email || '';
       emailSubject = preview.subject;
       emailBody = preview.body;
     } catch (error) {

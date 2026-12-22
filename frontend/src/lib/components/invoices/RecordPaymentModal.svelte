@@ -1,5 +1,6 @@
 <script>
-  import { self, preventDefault } from 'svelte/legacy';
+  import { preventDefault } from 'svelte/legacy';
+  import Icon from '#lib/components/Icons.svelte';
   import { focusTrap } from '#lib/focusTrap.js';
   import { formatCurrency, localToday } from '#lib/stores.js';
 
@@ -63,6 +64,11 @@
     wasOpen = open;
   });
 
+  // Closing would not stop a payment already being saved.
+  function dismiss() {
+    if (!saving) oncancel?.();
+  }
+
   function submit() {
     error = '';
     if (!(amountNum > 0)) {
@@ -85,21 +91,14 @@
 </script>
 
 {#if open}
-  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-  <div
-    class="modal-backdrop"
-    role="presentation"
-    onclick={self(() => oncancel?.())}
-  >
-    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="record-payment-title" tabindex="-1" use:focusTrap={{ onEscape: () => oncancel?.() }}>
+  <div class="modal-overlay" role="presentation">
+    <button type="button" class="modal-backdrop" aria-label="Close record payment dialog" onclick={dismiss}></button>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="record-payment-title" tabindex="-1" use:focusTrap={{ onEscape: dismiss }}>
       <div class="modal-header">
-        <h2 id="record-payment-title">Record payment</h2>
-        <button
-          type="button"
-          class="modal-close"
-          onclick={() => oncancel?.()}
-          aria-label="Close"
-        >&times;</button>
+        <h2 id="record-payment-title" class="modal-title">Record payment</h2>
+        <button type="button" class="btn btn-ghost btn-icon btn-sm" aria-label="Close" onclick={dismiss} disabled={saving}>
+          <Icon name="x" size="md" />
+        </button>
       </div>
 
       <form onsubmit={preventDefault(submit)}>
@@ -174,7 +173,7 @@
         </div>
 
         <div class="modal-footer">
-          <button type="button" class="btn btn-secondary" onclick={() => oncancel?.()}>
+          <button type="button" class="btn btn-secondary" onclick={dismiss} disabled={saving}>
             Cancel
           </button>
           <button type="submit" class="btn btn-primary" disabled={saving}>
@@ -187,6 +186,15 @@
 {/if}
 
 <style>
+  .modal-backdrop {
+    position: absolute;
+    inset: 0;
+    border: 0;
+    padding: 0;
+    background: transparent;
+    cursor: pointer;
+  }
+
   .due-hint {
     margin: 0 0 1rem;
     color: var(--color-text-muted);

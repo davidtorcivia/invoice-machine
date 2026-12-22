@@ -652,6 +652,7 @@ input[type="number"]::-webkit-outer-spin-button {
 }
 
 .modal {
+  position: relative; /* or the click-to-close backdrop beside it paints on top */
   background: var(--color-bg-elevated);
   border-radius: var(--radius-xl);
   box-shadow: var(--shadow-xl);

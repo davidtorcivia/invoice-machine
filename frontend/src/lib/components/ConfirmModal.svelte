@@ -36,8 +36,9 @@
     onConfirm();
   }
 
+  // Every way out, Escape included: closing would not stop a request already sent.
   function handleCancel() {
-    onCancel();
+    if (!loading) onCancel();
   }
 
   let activeVariant = $derived(confirmVariant || variant);
