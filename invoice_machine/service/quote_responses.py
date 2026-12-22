@@ -185,7 +185,10 @@ async def notify_owner(
             quote = await session.get(Invoice, quote_id)
             if not profile or not quote or not profile.smtp_enabled or not profile.email:
                 return
-            who = name or quote.client_business or quote.client_name or "The client"
+            # On one line: it goes into the subject, where a line break is refused.
+            who = " ".join(
+                (name or quote.client_business or quote.client_name or "The client").split()
+            )
             number = quote.invoice_number
             lines = [
                 f"{who} {response} quote {number} "

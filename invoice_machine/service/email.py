@@ -7,6 +7,7 @@ transition, and the template length caps all live here.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from sqlalchemy import select, update
@@ -22,10 +23,12 @@ from invoice_machine.email import (
     expand_subject,
     expand_template,
 )
+from invoice_machine.service.common import lock_invoice
 from invoice_machine.service.events import EMAIL_FAILED, EMAILED, REMINDER_SENT, record_event
 from invoice_machine.service.invoices import InvoiceService, apply_status
 from invoice_machine.service.profile import EmailTemplatesUpdate
 from invoice_machine.service.stripe_links import ensure_payment_link
+from invoice_machine.shutdown import finish_before_cancel
 from invoice_machine.utils import utc_now
 
 logger = logging.getLogger(__name__)
@@ -53,6 +56,7 @@ def default_recipient(live_email: str | None, copied_email: str | None) -> str |
     return (live_email or "").strip() or (copied_email or "").strip() or None
 
 
+@finish_before_cancel
 async def send_invoice_email(
     session: AsyncSession,
     invoice_id: int,
@@ -76,7 +80,9 @@ async def send_invoice_email(
     ``source`` says who asked: "manual", "schedule" or "reminder". Every failure for
     an existing invoice is recorded here, marked ``event_recorded`` so the caller does
     not record it again. ``schedule_id`` goes with it: the retry job resends from the
-    schedule's templates.
+    schedule's templates. ``retry: False`` in a failure means the message may have been
+    delivered, so nothing may send it again unasked. ``refused`` in a success lists
+    addresses the mail server turned down; ``recipient`` then names only the others.
     """
     invoice = await InvoiceService.get_invoice(session, invoice_id)
     if not invoice:
@@ -89,6 +95,16 @@ async def send_invoice_email(
         # Nothing can be recorded either, and the caller owns the rollback: doing it
         # here would expire the rows its loop is still holding.
         raise
+    except asyncio.CancelledError:
+        # The app is stopping, or an MCP client cancelled the tool, and could not wait any
+        # longer. The thread sending the message is still running, so record it here or the
+        # next start sends it again.
+        result = {
+            "success": False,
+            "error": "Sending was stopped before the mail server answered, so the message may "
+            "have been delivered. Check before sending it again.",
+            "retry": False,
+        }
     except Exception as exc:
         # A render error, say. Recorded like any other failure: a scheduled send has
         # nobody watching for an exception.
@@ -104,27 +120,39 @@ async def send_invoice_email(
             recipient=recipient,
             source=source,
             schedule_id=schedule_id,
+            retry=result.get("retry"),
+            # A reminder is about one due date; once that moves, its failure is history.
+            due_date=invoice.due_date if source == "reminder" else None,
         )
         await session.commit()
         return {**result, "event_recorded": True}
 
+    # Re-read under the write lock. The send took seconds, and a draft marked paid or
+    # cancelled meanwhile must stay that way: moving it to sent would delete the payment.
+    await lock_invoice(session, invoice)
+    updated_at = invoice.updated_at
     if invoice.status == "draft":
         await apply_status(session, invoice, "sent")
         await session.flush()
         result["status_updated"] = invoice.status
+        if invoice.status == "paid":
+            # The PDF prints the date it was settled.
+            updated_at = invoice.updated_at
     now = utc_now()
-    # updated_at is pinned: its onupdate would mark the PDF just sent as stale.
+    # updated_at is pinned: its onupdate would mark the PDF just sent as stale. Pinned to
+    # the value read under the lock, so an edit made during the send still does.
     await session.execute(
         update(Invoice)
-        .where(Invoice.id == invoice_id, Invoice.first_sent_at.is_(None))
-        .values(first_sent_at=now, updated_at=invoice.updated_at)
+        .where(Invoice.id == invoice_id)
+        .values(first_sent_at=invoice.first_sent_at or now, updated_at=updated_at)
     )
     await record_event(
         session,
         invoice_id,
         REMINDER_SENT if source == "reminder" else EMAILED,
         created_at=now,
-        recipient=recipient,
+        recipient=result.get("recipient") or recipient,
+        refused=result.get("refused"),
         subject=result.get("subject"),
         offset=reminder_offset,
         source=None if source == "manual" else source,

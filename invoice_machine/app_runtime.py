@@ -259,19 +259,23 @@ async def _run_scheduler(app: FastAPI) -> None:
         await _wait_out_restore(app)
         await run_job(app.state.jobs, name, job)
 
-    await asyncio.gather(
-        _run_hourly_task(app, "Session cleanup", _session_cleanup_job),
-        _run_daily_task(app, 0, "Scheduled backup task", _scheduled_backup_job),
-        _run_daily_task(app, 3, "Trash cleanup task", _trash_cleanup_job),
-        # Hourly, so an invoice turns overdue as the business's own day begins
-        # rather than up to a day later.
-        _run_hourly_task(app, "Overdue check task", _overdue_check_job),
-        _run_daily_task(app, 2, "Recurring invoice task", _recurring_invoice_job),
-        _run_hourly_task(app, "Auto-email retry task", _auto_email_retry_job),
-        # Hourly, because the send time is the user's local hour rather than
-        # a fixed UTC one. The job itself decides whether this hour qualifies.
-        _run_hourly_task(app, "Payment reminder task", _payment_reminder_job),
-    )
+    # Not gather: cancelled, it returns at the first loop to stop, without waiting for
+    # one that is finishing an email.
+    async with asyncio.TaskGroup() as loops:
+        for loop in (
+            _run_hourly_task(app, "Session cleanup", _session_cleanup_job),
+            _run_daily_task(app, 0, "Scheduled backup task", _scheduled_backup_job),
+            _run_daily_task(app, 3, "Trash cleanup task", _trash_cleanup_job),
+            # Hourly, so an invoice turns overdue as the business's own day begins
+            # rather than up to a day later.
+            _run_hourly_task(app, "Overdue check task", _overdue_check_job),
+            _run_daily_task(app, 2, "Recurring invoice task", _recurring_invoice_job),
+            _run_hourly_task(app, "Auto-email retry task", _auto_email_retry_job),
+            # Hourly, because the send time is the user's local hour rather than
+            # a fixed UTC one. The job itself decides whether this hour qualifies.
+            _run_hourly_task(app, "Payment reminder task", _payment_reminder_job),
+        ):
+            loops.create_task(loop)
 
 
 @asynccontextmanager

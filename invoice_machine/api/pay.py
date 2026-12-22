@@ -43,9 +43,10 @@ logger = logging.getLogger(__name__)
 router = APIRouter(include_in_schema=False)
 
 # The token is in the URL, so it must not leak through a cache, a referrer or a search
-# engine.
+# engine. no-transform also stops Cloudflare from hiding email addresses behind a script,
+# which this page's policy blocks: the client would read "[email protected]".
 _PRIVATE_HEADERS = {
-    "Cache-Control": "no-store",
+    "Cache-Control": "no-store, no-transform",
     "Referrer-Policy": "no-referrer",
     "X-Robots-Tag": "noindex, nofollow",
 }

@@ -9,6 +9,7 @@ from httpx import ASGITransport, AsyncClient
 
 import invoice_machine.database as db
 from invoice_machine.database import Invoice
+from invoice_machine.email import EmailService, _sanitize_header
 from invoice_machine.main import app
 from invoice_machine.service.reminders import business_today
 
@@ -85,12 +86,12 @@ async def test_the_page_shows_the_document_and_nothing_that_runs_or_leaks(test_c
         page = await client.get(path)
 
     assert page.status_code == 200
-    for text in ("Work", "PO-9", "VAT (10.00%)", "$220.00", "$50.00", "$170.00"):
+    for text in ("Work", "PO-9", "VAT (10%)", "$220.00", "$50.00", "$170.00"):
         assert text in page.text
     assert "<script" not in page.text
     assert "<img src=x" not in page.text
     assert f"/invoices/{document_id}" not in page.text
-    assert page.headers["cache-control"] == "no-store"
+    assert page.headers["cache-control"] == "no-store, no-transform"
     assert page.headers["referrer-policy"] == "no-referrer"
     assert "noindex" in page.headers["x-robots-tag"]
     policy = page.headers["content-security-policy"]
@@ -107,7 +108,7 @@ async def test_the_pdf_downloads_without_a_login(test_client):
     async with _public_client() as client:
         pdf = await client.get(f"{path}/pdf")
     assert pdf.content.startswith(b"%PDF-")
-    assert pdf.headers["cache-control"] == "no-store"
+    assert pdf.headers["cache-control"] == "no-store, no-transform"
     assert "Q-" in pdf.headers["content-disposition"]
 
 
@@ -253,8 +254,6 @@ async def test_opening_is_noted_once_a_day_and_never_for_the_owner(test_client):
 
 @pytest.mark.asyncio
 async def test_the_owner_is_emailed_and_a_dead_mail_server_costs_nothing(test_client, monkeypatch):
-    from invoice_machine.email import EmailService
-
     sent = []
 
     async def send(self, to, subject, body):
@@ -279,6 +278,29 @@ async def test_the_owner_is_emailed_and_a_dead_mail_server_costs_nothing(test_cl
     assert "declined" in subject
     assert "Too much" in body
     assert f"{BASE}/invoices/{quote_id}" in body
+
+
+@pytest.mark.asyncio
+async def test_a_line_break_in_the_clients_name_does_not_lose_the_answer(test_client, monkeypatch):
+    """The name goes into the subject, where the mail code refuses line breaks."""
+    subjects = []
+
+    def deliver(self, to, subject, body, *args):
+        subjects.append(_sanitize_header(subject, "Subject"))
+        return []
+
+    monkeypatch.setattr(EmailService, "_send_email_sync", deliver)
+    async with db.async_session_maker() as session:
+        profile = await db.BusinessProfile.get(session)
+        profile.smtp_enabled = 1
+        await session.commit()
+    created = await test_client.post("/api/clients", json={"business_name": "Acme\r\nBcc: x@y.z"})
+    _, path = await _quote(test_client, client_id=created.json()["id"])
+
+    await _answer(path, "decline")
+
+    (subject,) = subjects
+    assert subject.endswith("declined by Acme Bcc: x@y.z")
 
 
 @pytest.mark.asyncio
