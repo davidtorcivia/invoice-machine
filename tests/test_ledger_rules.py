@@ -677,6 +677,27 @@ async def test_an_item_edit_sees_a_payment_made_since_the_invoice_was_read(
         assert (invoice.status, invoice.amount_due) == expected
 
 
+async def test_correcting_a_payment_sees_a_total_raised_since_it_was_read(session_maker):
+    async with session_maker() as paying, session_maker() as editing:
+        invoice = await _sent(paying, 100)
+        payment = await PaymentService.record_payment(paying, invoice.id, 50)
+        await InvoiceService.add_item(editing, invoice.id, "Extra", unit_price=50)
+        await PaymentService.update_payment(paying, payment.id, amount=100)
+
+    async with session_maker() as session:
+        invoice = await InvoiceService.get_invoice(session, invoice.id)
+        assert (invoice.status, invoice.amount_due) == ("sent", 50)
+
+
+async def test_correcting_a_payment_deleted_since_it_was_read(session_maker):
+    """The webhook deletes a mark-paid row when the real payment arrives."""
+    async with session_maker() as correcting, session_maker() as other:
+        invoice = await _sent(correcting, 100)
+        payment = await PaymentService.record_payment(correcting, invoice.id, 100)
+        await PaymentService.delete_payment(other, payment.id)
+        assert await PaymentService.update_payment(correcting, payment.id, amount=60) is None
+
+
 async def test_a_payment_retried_alongside_itself_is_recorded_once(session_maker):
     """Both calls wait for the same lock; the second must find the payment, not a refusal."""
     async with session_maker() as session:

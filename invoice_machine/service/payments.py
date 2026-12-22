@@ -384,10 +384,16 @@ class PaymentService:
         payment = await session.get(Payment, payment_id)
         if payment is None:
             return None
+        invoice = await session.get(Invoice, payment.invoice_id)
+        if invoice is not None:
+            # As in record_payment. The payment too may have changed, or gone, meanwhile.
+            await lock_invoice(session, invoice)
+            payment = await session.get(Payment, payment_id, populate_existing=True)
+            if payment is None:
+                return None
 
         if amount is not None:
             new_amount = _coerce_amount(amount)
-            invoice = await session.get(Invoice, payment.invoice_id)
             if invoice is None or invoice.deleted_at is not None:
                 raise ValueError("Cannot update a payment on a missing or deleted invoice")
             if invoice.status in _UNPAYABLE_STATUSES:
@@ -409,8 +415,6 @@ class PaymentService:
             payment.notes = notes
 
         await session.flush()
-
-        invoice = await session.get(Invoice, payment.invoice_id)
         if invoice is not None:
             await recalculate_invoice_payments(session, invoice)
 
