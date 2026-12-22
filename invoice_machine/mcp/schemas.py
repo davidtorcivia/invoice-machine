@@ -1,6 +1,6 @@
-"""Output models describing what the MCP tools return.
+"""Models for what the MCP tools return, plus the line-item input they accept.
 
-Two rules govern everything in this file, both about not corrupting data:
+Two rules govern every output model in this file, both about not corrupting data:
 
 1. **Field types mirror exactly what `presenters.py` emits.** The SDK runs
    `output_model.model_validate(result)` and re-dumps the validated model as
@@ -9,7 +9,7 @@ Two rules govern everything in this file, both about not corrupting data:
    amounts are emitted as strings to preserve exact decimals, and declaring
    them `float` would reintroduce binary floating-point into invoice totals.
 
-2. **Every model allows extras.** `serialize_invoice` grows optional keys
+2. **Every output model allows extras.** `serialize_invoice` grows optional keys
    depending on its flags, so `extra="allow"` keeps unmodelled keys flowing
    through instead of silently dropping them.
 
@@ -23,7 +23,31 @@ and are typed `str` here rather than `date`/`datetime`.
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class LineItemIn(BaseModel):
+    """A line item to bill.
+
+    Unknown keys are refused so that a misnamed `rate` or `price` fails with the right
+    name instead of billing $0.00. The check lives here, not in the shared normalizer,
+    because stored schedule items carry extra keys and must keep generating.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    description: str = Field(min_length=1, max_length=2000)
+    unit_price: float | str = Field(description="Price per unit, or hourly rate")
+    quantity: float | str = Field(1.0, description="Quantity or hours, e.g. 1.5")
+    unit_type: Literal["qty", "hours"] = "qty"
+    sort_order: int | None = Field(None, ge=0, description="Position; defaults to list order")
+
+
+def plain_items(items: list[LineItemIn]) -> list[dict]:
+    """The service layer's dicts. Re-validates, because in-process callers pass raw dicts."""
+    return [LineItemIn.model_validate(item).model_dump(exclude_none=True) for item in items]
 
 
 class _Out(BaseModel):

@@ -58,6 +58,7 @@ async def send_invoice_email(
     body: str | None = None,
     source: str = "manual",
     reminder_offset: int | None = None,
+    schedule_id: int | None = None,
 ) -> dict:
     """Send an invoice's PDF by email and record the outcome in its history.
 
@@ -68,9 +69,10 @@ async def send_invoice_email(
     successful send moves a draft to ``sent``, or ``paid`` when payments already
     cover it (recorded as ``status_updated``).
 
-    ``source`` says who asked: "manual", "schedule", "retry" or "reminder". Every
-    failure for an existing invoice is recorded here, marked ``event_recorded`` so
-    the caller does not record it again.
+    ``source`` says who asked: "manual", "schedule" or "reminder". Every failure for
+    an existing invoice is recorded here, marked ``event_recorded`` so the caller does
+    not record it again. ``schedule_id`` goes with it: the retry job resends from the
+    schedule's templates.
     """
     invoice = await InvoiceService.get_invoice(session, invoice_id)
     if not invoice:
@@ -97,6 +99,7 @@ async def send_invoice_email(
             error=result.get("error"),
             recipient=recipient,
             source=source,
+            schedule_id=schedule_id,
         )
         await session.commit()
         return {**result, "event_recorded": True}
@@ -120,6 +123,7 @@ async def send_invoice_email(
         recipient=recipient,
         subject=result.get("subject"),
         offset=reminder_offset,
+        source=None if source == "manual" else source,
     )
     await session.commit()
     return result

@@ -159,7 +159,7 @@ async def _auto_email_retry_job() -> None:
     from invoice_machine.service import recurring
 
     async with async_session_maker() as session:
-        await recurring.retry_failed_auto_emails(session)  # pyright: ignore[reportAttributeAccessIssue]
+        await recurring.retry_failed_auto_emails(session)
 
 
 # Process-local, so a restart sweeps once more that day; offsets already sent

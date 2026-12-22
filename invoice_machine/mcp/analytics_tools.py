@@ -11,7 +11,7 @@ from invoice_machine.service import analytics as analytics_service
 from invoice_machine.service.clients import ClientService
 from invoice_machine.service.common import format_currency, format_quantity, quantize_money
 from invoice_machine.service.invoices import InvoiceService
-from invoice_machine.utils import utc_now
+from invoice_machine.service.reminders import business_today
 
 from .annotations import READ_ONLY
 from .context import get_session, mcp
@@ -34,13 +34,13 @@ async def get_revenue_summary(
 
     Args:
         from_date: Start date (ISO format, defaults to start of current year)
-        to_date: End date (ISO format, defaults to today)
+        to_date: End date (ISO format, defaults to today in the business timezone)
         group_by: How to group breakdown - "month", "quarter", or "year"
     """
     if group_by not in ("month", "quarter", "year"):
         raise ValueError('group_by must be "month", "quarter", or "year"')
     async with get_session() as session:
-        today = utc_now().date()
+        today = await business_today(session)
         from_date_parsed = date.fromisoformat(from_date) if from_date else date(today.year, 1, 1)
         to_date_parsed = date.fromisoformat(to_date) if to_date else today
         return await analytics_service.revenue_summary(
