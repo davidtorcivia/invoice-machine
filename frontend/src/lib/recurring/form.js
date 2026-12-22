@@ -1,7 +1,8 @@
+import { createLineItem } from '#lib/invoices/lineItems.js';
 import { formatDate } from '#lib/stores.js';
 
 /**
- * @typedef {{ description: string, quantity: number, unit_price: string | number, unit_type: string }} LineItemDraft
+ * @typedef {import('#lib/invoices/lineItems.js').LineItemDraft} LineItemDraft
  * @typedef {{
  *   id?: number|string,
  *   client_id: string | number,
@@ -16,6 +17,7 @@ import { formatDate } from '#lib/stores.js';
  *   line_items: LineItemDraft[],
  *   is_active: boolean,
  *   tax_enabled: boolean | null,
+ *   no_tax: boolean,
  *   tax_rate: string | number,
  *   tax_name: string,
  *   show_payment_instructions: boolean,
@@ -84,8 +86,24 @@ export const monthOptions = [
   { value: 12, label: 'December' }
 ];
 
-/** @returns {ScheduleFormData} */
-export function createScheduleFormData() {
+/**
+ * What a new schedule for this client bills in, as New Invoice would.
+ *
+ * @param {import('#lib/types.js').Client | null | undefined} client
+ * @param {import('#lib/types.js').BusinessProfile | null | undefined} profile
+ */
+export function clientScheduleDefaults(client, profile) {
+  return {
+    currency_code: client?.preferred_currency || profile?.default_currency_code || 'USD',
+    payment_terms_days: client?.payment_terms_days ?? profile?.default_payment_terms_days ?? 30
+  };
+}
+
+/**
+ * @param {import('#lib/types.js').BusinessProfile | null} [profile]
+ * @returns {ScheduleFormData}
+ */
+export function createScheduleFormData(profile = null) {
   return {
     client_id: '',
     name: '',
@@ -93,12 +111,12 @@ export function createScheduleFormData() {
     schedule_day: 1,
     schedule_month: 1,
     quarter_month: 1,
-    currency_code: 'USD',
-    payment_terms_days: 30,
+    ...clientScheduleDefaults(null, profile),
     notes: '',
-    line_items: [],
+    line_items: [createLineItem()],
     is_active: true,
     tax_enabled: null,
+    no_tax: false,
     tax_rate: '',
     tax_name: 'Tax',
     show_payment_instructions: true,
@@ -126,9 +144,11 @@ export function createScheduleFormDataFromSchedule(schedule) {
     payment_terms_days: schedule.payment_terms_days,
     notes: schedule.notes || '',
     // Copies of each item, so edits abandoned by Cancel never reach the schedule shown on the page.
-    line_items: (schedule.line_items || []).map((item) => ({ ...item })),
+    line_items: schedule.line_items?.length ? schedule.line_items.map((item) => ({ ...item })) : [createLineItem()],
     is_active: schedule.is_active,
     tax_enabled: schedule.tax_enabled,
+    // An unticked box cannot tell "no tax" from "use the defaults", so remember which it was.
+    no_tax: schedule.tax_enabled === false,
     tax_rate: schedule.tax_rate || '',
     tax_name: schedule.tax_name || 'Tax',
     show_payment_instructions: schedule.show_payment_instructions !== false,
@@ -141,14 +161,29 @@ export function createScheduleFormDataFromSchedule(schedule) {
 }
 
 /**
+ * @param {ScheduleFormData} formData
+ * @returns {string} what stops the schedule from being saved, or ''
+ */
+export function scheduleError(formData) {
+  if (!formData.client_id) return 'Please select a client';
+  if (!formData.name) return 'Please enter a schedule name';
+  // An emptied number input binds null, which Number() turns into 0: due on receipt.
+  if (formData.payment_terms_days == null || formData.payment_terms_days === '') {
+    return 'Enter the payment terms in days (0 = due on receipt)';
+  }
+  return '';
+}
+
+/**
  * Build the request body for a create/update.
  *
  * Only fields the API actually accepts are sent — `id` and any UI-only state are
  * dropped rather than relying on the server to ignore them.
  *
  * @param {ScheduleFormData} formData
+ * @param {Array<Record<string, unknown>>} lineItems the form's rows as read by readLineItems
  */
-export function buildSchedulePayload(formData) {
+export function buildSchedulePayload(formData, lineItems) {
   return {
     client_id: Number(formData.client_id),
     name: formData.name,
@@ -160,15 +195,16 @@ export function buildSchedulePayload(formData) {
     payment_terms_days: Number(formData.payment_terms_days),
     notes: formData.use_default_notes ? '' : formData.notes,
     use_default_notes: !!formData.use_default_notes,
-    line_items: formData.line_items,
+    line_items: lineItems,
     show_payment_instructions: !!formData.show_payment_instructions,
     selected_payment_methods: formData.selected_payment_methods || [],
     auto_email_enabled: !!formData.auto_email_enabled,
     email_subject_template: formData.email_subject_template || null,
     email_body_template: formData.email_body_template || null,
     is_active: !!formData.is_active,
-    // null inherits the client or global default; the form has no explicit "no tax" state.
-    tax_enabled: formData.tax_enabled ? true : null,
+    // null uses the client or global default. A schedule set to no tax has to stay so, or
+    // renaming it would start charging tax.
+    tax_enabled: formData.tax_enabled ? true : formData.no_tax ? false : null,
     tax_rate: formData.tax_enabled && formData.tax_rate ? Number(formData.tax_rate) : null,
     tax_name: formData.tax_name || null
   };

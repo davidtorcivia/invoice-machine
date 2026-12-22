@@ -11,10 +11,11 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
 
+from invoice_machine.api.schemas import RecordId
 from invoice_machine.database import get_session
 from invoice_machine.rate_limit import limiter
 from invoice_machine.service import analytics as analytics_service
-from invoice_machine.utils import utc_now
+from invoice_machine.service.attention import DEFAULT_ITEMS, MAX_ITEMS, needs_attention
 
 router = APIRouter(prefix="/api/analytics", tags=["analytics"])
 
@@ -31,6 +32,20 @@ async def get_dashboard_summary(
     return await analytics_service.dashboard_summary(session)
 
 
+@router.get("/attention")
+@limiter.limit("60/minute")
+async def get_needs_attention(
+    request: Request,
+    limit: int = Query(DEFAULT_ITEMS, ge=1, le=MAX_ITEMS, description="Max rows to return"),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Invoices and quotes to act on, most pressing first, with the next step for each.
+
+    ``total`` counts every match, including those past ``limit``.
+    """
+    return await needs_attention(session, limit)
+
+
 @router.get("/revenue")
 @limiter.limit("30/minute")
 async def get_revenue_summary(
@@ -44,11 +59,12 @@ async def get_revenue_summary(
     ),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
-    """Get revenue summary for the specified period (grouped by currency)."""
-    today = utc_now().date()
-    return await analytics_service.revenue_summary(
-        session, from_date or date(today.year, 1, 1), to_date or today, group_by
-    )
+    """Get revenue summary for the specified period (grouped by currency).
+
+    ``paid`` counts what has been paid on invoices issued in the period; ``received``
+    counts payments dated in it.
+    """
+    return await analytics_service.revenue_summary(session, from_date, to_date, group_by)
 
 
 @router.get("/consolidated")
@@ -61,7 +77,8 @@ async def get_consolidated_summary(
 ) -> dict:
     """Opt-in single-currency roll-up using each invoice's captured FX rate.
 
-    Invoices with no recorded rate are excluded and counted in ``uncovered``.
+    Invoices with no recorded rate, or a rate into a previous default currency, are
+    excluded and counted in ``uncovered``.
     """
     return await analytics_service.consolidated_summary(
         session,
@@ -74,7 +91,7 @@ async def get_consolidated_summary(
 @limiter.limit("30/minute")
 async def get_client_lifetime_values(
     request: Request,
-    client_id: int | None = Query(None, description="Specific client ID"),
+    client_id: RecordId | None = Query(None, description="Specific client ID"),
     limit: int = Query(20, ge=1, le=100, description="Max clients to return"),
     session: AsyncSession = Depends(get_session),
 ) -> list:

@@ -19,7 +19,7 @@
           {:else if t.type === 'error'}
             <Icon name="x" size="sm" />
           {:else}
-            <Icon name="eye" size="sm" />
+            <Icon name="info" size="sm" />
           {/if}
         </span>
         <span class="toast-message">{t.message}</span>

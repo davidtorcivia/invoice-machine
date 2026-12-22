@@ -9,6 +9,7 @@ from invoice_machine.email import EmailService
 from invoice_machine.rate_limit import limiter
 from invoice_machine.service.email import send_invoice_email as send_invoice_email_service
 from invoice_machine.service.profile import SMTPSettingsUpdate, apply_profile_updates
+from invoice_machine.service.reminders import send_reminder_now
 
 router = APIRouter(tags=["email"])
 
@@ -106,9 +107,24 @@ async def send_invoice_email(
         body=data.body,
     )
 
+    return _sent_or_raise(result)
+
+
+@router.post("/api/invoices/{invoice_id}/send-reminder")
+@limiter.limit("10/minute")
+async def send_invoice_reminder(
+    request: Request,
+    invoice_id: int,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Email a payment reminder for one invoice now, outside the reminder schedule."""
+    return _sent_or_raise(await send_reminder_now(session, invoice_id))
+
+
+def _sent_or_raise(result: dict) -> dict:
+    """Pass a successful send through; map a failed one to 404 or 400."""
     if not result.get("success"):
         if result.get("not_found"):
             raise HTTPException(status_code=404, detail="Invoice not found")
         raise HTTPException(status_code=400, detail=result.get("error", "Failed to send email"))
-
     return result

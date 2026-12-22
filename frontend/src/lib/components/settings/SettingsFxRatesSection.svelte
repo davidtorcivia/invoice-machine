@@ -59,7 +59,7 @@
           </span>
           <button
             type="button"
-            class="btn-danger-text"
+            class="btn btn-ghost btn-sm btn-danger-text"
             onclick={() => removeRate(code)}
             aria-label="Remove {code} rate"
           >Remove</button>

@@ -50,6 +50,7 @@
  * @property {string} amount_paid              Decimal string
  * @property {string} amount_due               Decimal string, never negative
  * @property {boolean} is_partially_paid
+ * @property {boolean} is_overdue               Agrees with the overdue list filter
  * @property {string|null} exchange_rate       Rate into base_currency_code
  * @property {string|null} base_currency_code
  * @property {number|null} converted_from_invoice_id
@@ -58,6 +59,10 @@
  * @property {string|null} payment_link_created_at
  * @property {string|null} last_reminder_sent_at
  * @property {number[]} reminders_sent          Day offsets already sent
+ * @property {string|null} first_sent_at        First emailed; null is never or unknown
+ * @property {string|null} quote_response       accepted|declined
+ * @property {string|null} quote_responded_at
+ * @property {string|null} quote_responded_name
  * @property {string|null} notes
  * @property {boolean} show_payment_instructions
  * @property {string|string[]|null} selected_payment_methods
@@ -110,6 +115,37 @@
  * @property {string|null} provider            Set for provider webhooks, e.g. "stripe"
  * @property {string|null} external_id
  * @property {string} created_at
+ */
+
+/**
+ * One entry of `GET /api/invoices/{id}/events`.
+ *
+ * @typedef {Object} InvoiceEvent
+ * @property {number} id
+ * @property {string} type                     See service/events.py
+ * @property {Record<string, any>} detail      Keys depend on the type
+ * @property {string} created_at               UTC
+ */
+
+/**
+ * One item of `GET /api/analytics/attention`, built in service/attention.py.
+ *
+ * @typedef {Object} AttentionItem
+ * @property {number} invoice_id
+ * @property {string} invoice_number
+ * @property {string} document_type            "invoice" or "quote"
+ * @property {number|null} client_id
+ * @property {string|null} client_name
+ * @property {string|null} recipient_email     Where an email would go now
+ * @property {string} amount                   Decimal string: the balance, or a quote's total
+ * @property {string} amount_formatted
+ * @property {string} currency_code
+ * @property {string} kind
+ * @property {string} action                   The next step
+ * @property {string} reason                   Plain sentence, dates included
+ * @property {string|null} date
+ * @property {number|null} days                Whole days since date
+ * @property {boolean} [in_trash]              Only for a payment that was not recorded
  */
 
 /**
@@ -174,6 +210,7 @@
  * @property {string|null} payment_methods    JSON string of [{id, name, instructions}]
  * @property {string} theme_preference
  * @property {string|null} app_base_url
+ * @property {boolean} client_links_enabled
  * @property {boolean} default_tax_enabled
  * @property {string|null} default_tax_rate
  * @property {string} default_tax_name

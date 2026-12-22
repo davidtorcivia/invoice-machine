@@ -10,22 +10,25 @@ the two surfaces cannot drift.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import date, datetime
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import ColumnElement, Integer, Row, and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from invoice_machine.database import BusinessProfile, Invoice
+from invoice_machine.database import BusinessProfile, Invoice, Payment
 from invoice_machine.service.clients import ClientService
 from invoice_machine.service.common import (
     BILLED_STATUSES,
+    OWED_STATUSES,
+    amount_due_expr,
     convert_to_base,
     format_currency,
+    past_due_expr,
     quantize_money,
 )
-from invoice_machine.utils import utc_now
+from invoice_machine.service.reminders import business_today
 
 
 async def default_currency(session: AsyncSession) -> str:
@@ -44,55 +47,75 @@ def pick_primary_currency(per_currency: dict[str, dict], default_cur: str) -> st
     return default_cur
 
 
-def _current_month_window(today: date) -> tuple[datetime, datetime]:
-    """Start of this month and of the next, as naive datetimes for paid_at bounds."""
-    month_start = datetime(today.year, today.month, 1)
-    if today.month == 12:
-        next_month_start = datetime(today.year + 1, 1, 1)
-    else:
-        next_month_start = datetime(today.year, today.month + 1, 1)
-    return month_start, next_month_start
+def _month_bounds(today: date) -> tuple[date, date]:
+    """First and last day of the month ``today`` falls in."""
+    first = today.replace(day=1)
+    return first, (first + timedelta(days=32)).replace(day=1) - timedelta(days=1)
 
 
-def _dashboard_money_query(
-    base_filter: ColumnElement[bool], month_start: datetime, next_month_start: datetime
-):
-    """Outstanding balance and paid-this-month totals, one row per currency."""
+def _billed_paid_expr():
+    """Money received on billed invoices, partial payments included."""
+    return func.coalesce(
+        func.sum(
+            case(
+                (Invoice.status.in_(BILLED_STATUSES), func.coalesce(Invoice.amount_paid, 0)),
+                else_=0,
+            )
+        ),
+        0,
+    )
+
+
+def _received_filter(from_date: date, to_date: date) -> ColumnElement[bool]:
+    """Payments in the range on the same invoices whose amount_paid counts as "paid"."""
+    return and_(
+        Payment.payment_date >= from_date,
+        Payment.payment_date <= to_date,
+        Invoice.document_type == "invoice",
+        Invoice.deleted_at.is_(None),
+        Invoice.status.in_(BILLED_STATUSES),
+    )
+
+
+async def _received_by_currency(
+    session: AsyncSession, from_date: date, to_date: date
+) -> dict[str, Decimal]:
+    """Payments dated in the range, per currency.
+
+    Kept apart from the invoice queries: joining payments into those would count an
+    invoice once per payment.
+    """
+    rows = await session.execute(
+        select(Payment.currency_code, func.sum(Payment.amount))
+        .join(Invoice, Payment.invoice_id == Invoice.id)
+        .where(_received_filter(from_date, to_date))
+        .group_by(Payment.currency_code)
+    )
+    return {currency: quantize_money(amount) for currency, amount in rows}
+
+
+def _is_overdue_expr(today: date) -> ColumnElement[bool]:
+    """SQL twin of common.is_overdue."""
+    return or_(Invoice.status == "overdue", past_due_expr(today))
+
+
+def _dashboard_money_query(base_filter: ColumnElement[bool], today: date):
+    """Outstanding balance and the overdue part of it, one row per currency."""
     return (
         select(
             Invoice.currency_code.label("currency"),
             func.coalesce(
                 func.sum(
                     case(
-                        (
-                            Invoice.status.in_(["sent", "overdue"]),
-                            # The balance actually owed, not the paper total:
-                            # a partially-paid sent invoice is only owed its
-                            # remainder (floored at 0 for overpayments).
-                            func.max(Invoice.total - func.coalesce(Invoice.amount_paid, 0), 0),
-                        ),
+                        (Invoice.status.in_(OWED_STATUSES), amount_due_expr()),
                         else_=0,
                     )
                 ),
                 0,
             ).label("outstanding"),
             func.coalesce(
-                func.sum(
-                    case(
-                        (
-                            and_(
-                                Invoice.status == "paid",
-                                Invoice.paid_at.is_not(None),
-                                Invoice.paid_at >= month_start,
-                                Invoice.paid_at < next_month_start,
-                            ),
-                            Invoice.total,
-                        ),
-                        else_=0,
-                    )
-                ),
-                0,
-            ).label("paid_this_month"),
+                func.sum(case((_is_overdue_expr(today), amount_due_expr()), else_=0)), 0
+            ).label("overdue"),
             func.count(Invoice.id).label("invoice_count"),
         )
         .where(base_filter)
@@ -101,17 +124,20 @@ def _dashboard_money_query(
 
 
 async def dashboard_summary(session: AsyncSession) -> dict:
-    """Dashboard totals (outstanding, paid-this-month) grouped by currency."""
-    month_start, next_month_start = _current_month_window(utc_now().date())
+    """Dashboard totals (outstanding, overdue, paid-this-month) grouped by currency.
+
+    Paid this month is the payments dated in the business's current month, so a
+    part payment counts when it arrives rather than when the invoice is settled.
+    """
+    today = await business_today(session)
+    received = await _received_by_currency(session, *_month_bounds(today))
 
     base_filter = and_(
         Invoice.document_type == "invoice",
         Invoice.deleted_at.is_(None),
     )
 
-    money_rows = (
-        await session.execute(_dashboard_money_query(base_filter, month_start, next_month_start))
-    ).all()
+    money_rows = (await session.execute(_dashboard_money_query(base_filter, today))).all()
 
     counts = (
         await session.execute(
@@ -126,20 +152,35 @@ async def dashboard_summary(session: AsyncSession) -> dict:
     per_currency = {
         (row.currency or default_cur): {
             "outstanding": quantize_money(row.outstanding),
-            "paid_this_month": quantize_money(row.paid_this_month),
+            "overdue": quantize_money(row.overdue),
+            "paid_this_month": received.get(row.currency or default_cur, Decimal("0.00")),
             "invoice_count": row.invoice_count or 0,
         }
         for row in money_rows
     }
+    # A payment keeps the currency it was recorded in, whatever its invoice says now.
+    for currency, amount in received.items():
+        per_currency.setdefault(
+            currency,
+            {
+                "outstanding": Decimal("0.00"),
+                "overdue": Decimal("0.00"),
+                "paid_this_month": amount,
+                "invoice_count": 0,
+            },
+        )
     primary = pick_primary_currency(per_currency, default_cur)
+    zero = Decimal("0.00")
     prim = per_currency.get(
-        primary, {"outstanding": Decimal("0.00"), "paid_this_month": Decimal("0.00")}
+        primary, {"outstanding": zero, "overdue": zero, "paid_this_month": zero}
     )
 
     return {
         "currency": primary,
         "total_outstanding": str(prim["outstanding"]),
         "total_outstanding_formatted": format_currency(prim["outstanding"], primary),
+        "total_overdue": str(prim["overdue"]),
+        "total_overdue_formatted": format_currency(prim["overdue"], primary),
         "paid_this_month": str(prim["paid_this_month"]),
         "paid_this_month_formatted": format_currency(prim["paid_this_month"], primary),
         "draft_count": counts.draft_count or 0,
@@ -148,6 +189,8 @@ async def dashboard_summary(session: AsyncSession) -> dict:
             cur: {
                 "outstanding": str(vals["outstanding"]),
                 "outstanding_formatted": format_currency(vals["outstanding"], cur),
+                "overdue": str(vals["overdue"]),
+                "overdue_formatted": format_currency(vals["overdue"], cur),
                 "paid_this_month": str(vals["paid_this_month"]),
                 "paid_this_month_formatted": format_currency(vals["paid_this_month"], cur),
             }
@@ -160,6 +203,7 @@ async def dashboard_summary(session: AsyncSession) -> dict:
 def _bucket_totals(vals: dict, cur: str) -> dict:
     invoiced = vals.get("invoiced", Decimal("0.00"))
     paid = vals.get("paid", Decimal("0.00"))
+    received = vals.get("received", Decimal("0.00"))
     draft = vals.get("draft", Decimal("0.00"))
     outstanding = vals.get("outstanding", Decimal("0.00"))
     overdue = vals.get("overdue", Decimal("0.00"))
@@ -168,6 +212,8 @@ def _bucket_totals(vals: dict, cur: str) -> dict:
         "invoiced_formatted": format_currency(invoiced, cur),
         "paid": str(paid),
         "paid_formatted": format_currency(paid, cur),
+        "received": str(received),
+        "received_formatted": format_currency(received, cur),
         "outstanding": str(outstanding),
         "outstanding_formatted": format_currency(outstanding, cur),
         "draft": str(draft),
@@ -176,11 +222,6 @@ def _bucket_totals(vals: dict, cur: str) -> dict:
         "overdue_formatted": format_currency(overdue, cur),
         "invoice_count": vals.get("invoice_count", 0),
     }
-
-
-def _amount_due_expr():
-    """Balance owed, not paper total (partial payments reduce what is outstanding)."""
-    return func.max(Invoice.total - func.coalesce(Invoice.amount_paid, 0), 0)
 
 
 async def _period_currency_rows(session: AsyncSession, period_filter) -> Sequence[Row[Any]]:
@@ -193,9 +234,7 @@ async def _period_currency_rows(session: AsyncSession, period_filter) -> Sequenc
                     func.sum(case((Invoice.status.in_(BILLED_STATUSES), Invoice.total), else_=0)),
                     0,
                 ).label("total_invoiced"),
-                func.coalesce(
-                    func.sum(case((Invoice.status == "paid", Invoice.total), else_=0)), 0
-                ).label("total_paid"),
+                _billed_paid_expr().label("total_paid"),
                 func.coalesce(
                     func.sum(case((Invoice.status == "draft", Invoice.total), else_=0)), 0
                 ).label("total_draft"),
@@ -209,10 +248,6 @@ async def _period_currency_rows(session: AsyncSession, period_filter) -> Sequenc
 async def _outstanding_currency_rows(
     session: AsyncSession, global_filter, today: date
 ) -> Sequence[Row[Any]]:
-    is_effectively_overdue = or_(
-        Invoice.status == "overdue",
-        and_(Invoice.status == "sent", Invoice.due_date < today),
-    )
     return (
         await session.execute(
             select(
@@ -220,14 +255,14 @@ async def _outstanding_currency_rows(
                 func.coalesce(
                     func.sum(
                         case(
-                            (Invoice.status.in_(["sent", "overdue"]), _amount_due_expr()),
+                            (Invoice.status.in_(OWED_STATUSES), amount_due_expr()),
                             else_=0,
                         )
                     ),
                     0,
                 ).label("total_outstanding"),
                 func.coalesce(
-                    func.sum(case((is_effectively_overdue, _amount_due_expr()), else_=0)),
+                    func.sum(case((_is_overdue_expr(today), amount_due_expr()), else_=0)),
                     0,
                 ).label("total_overdue"),
             )
@@ -237,8 +272,10 @@ async def _outstanding_currency_rows(
     ).all()
 
 
-def _merge_currency_buckets(period_rows, outstanding_rows, default_cur: str) -> dict[str, dict]:
-    """Merge both row sets keyed by currency.
+def _merge_currency_buckets(
+    period_rows, outstanding_rows, received: dict[str, Decimal], default_cur: str
+) -> dict[str, dict]:
+    """Merge the row sets keyed by currency.
 
     Insertion order is period rows first: ``by_currency`` and
     ``other_currencies`` are serialized in this order.
@@ -254,25 +291,36 @@ def _merge_currency_buckets(period_rows, outstanding_rows, default_cur: str) -> 
         bucket = per_currency.setdefault(row.currency or default_cur, {})
         bucket["outstanding"] = quantize_money(row.total_outstanding)
         bucket["overdue"] = quantize_money(row.total_overdue)
+    for currency, amount in received.items():
+        per_currency.setdefault(currency, {})["received"] = amount
     return per_currency
 
 
-def _period_expression(group_by: str):
+def _period_expression(group_by: str, column):
     if group_by == "month":
-        return func.strftime("%Y-%m", Invoice.issue_date)
+        return func.strftime("%Y-%m", column)
     if group_by == "quarter":
         return func.printf(
             "%d-Q%d",
-            func.cast(func.strftime("%Y", Invoice.issue_date), Integer),
-            (func.cast(func.strftime("%m", Invoice.issue_date), Integer) - 1) / 3 + 1,
+            func.cast(func.strftime("%Y", column), Integer),
+            (func.cast(func.strftime("%m", column), Integer) - 1) / 3 + 1,
         )
-    return func.strftime("%Y", Invoice.issue_date)
+    return func.strftime("%Y", column)
 
 
 async def _period_breakdown(
-    session: AsyncSession, period_filter, group_by: str, primary: str
+    session: AsyncSession,
+    period_filter,
+    received_filter: ColumnElement[bool],
+    group_by: str,
+    primary: str,
 ) -> list[dict]:
-    period_expr = _period_expression(group_by)
+    """Per-period totals in the primary currency.
+
+    Invoiced and paid belong to the period the invoice was issued in; received
+    belongs to the period the payment is dated in, which may have no invoices.
+    """
+    period_expr = _period_expression(group_by, Invoice.issue_date)
     rows = (
         await session.execute(
             select(
@@ -282,40 +330,58 @@ async def _period_breakdown(
                     func.sum(case((Invoice.status.in_(BILLED_STATUSES), Invoice.total), else_=0)),
                     0,
                 ).label("invoiced"),
-                func.coalesce(
-                    func.sum(case((Invoice.status == "paid", Invoice.total), else_=0)), 0
-                ).label("paid"),
+                _billed_paid_expr().label("paid"),
             )
             .where(and_(period_filter, Invoice.currency_code == primary))
             .group_by(period_expr)
-            .order_by(period_expr)
         )
     ).all()
-    return [
-        {
-            "period": row.period,
-            "invoiced": str(quantize_money(row.invoiced)),
-            "invoiced_formatted": format_currency(quantize_money(row.invoiced), primary),
-            "paid": str(quantize_money(row.paid)),
-            "paid_formatted": format_currency(quantize_money(row.paid), primary),
-            "count": row.count,
+    received_period = _period_expression(group_by, Payment.payment_date)
+    received_rows = await session.execute(
+        select(received_period, func.sum(Payment.amount))
+        .join(Invoice, Payment.invoice_id == Invoice.id)
+        .where(received_filter, Payment.currency_code == primary)
+        .group_by(received_period)
+    )
+
+    issued = {row.period: row for row in rows}
+    received = {period: amount for period, amount in received_rows}
+    breakdown = []
+    for period in sorted(issued.keys() | received.keys()):
+        row = issued.get(period)
+        amounts = {
+            "invoiced": quantize_money(row.invoiced if row else 0),
+            "paid": quantize_money(row.paid if row else 0),
+            "received": quantize_money(received.get(period, 0)),
         }
-        for row in rows
-    ]
+        entry: dict[str, Any] = {"period": period, "count": row.count if row else 0}
+        for name, amount in amounts.items():
+            entry[name] = str(amount)
+            entry[f"{name}_formatted"] = format_currency(amount, primary)
+        breakdown.append(entry)
+    return breakdown
 
 
 async def revenue_summary(
     session: AsyncSession,
-    from_date_parsed: date,
-    to_date_parsed: date,
+    from_date_parsed: date | None = None,
+    to_date_parsed: date | None = None,
     group_by: str = "month",
 ) -> dict:
     """Revenue summary grouped by currency, with period breakdown.
 
+    The range defaults to this year so far, in the business timezone.
+
     Period-scoped metrics (invoiced/paid/draft) honor the date range; point-in-
     time metrics (outstanding/overdue) reflect current state across all invoices.
     Overdue = status "overdue" OR (status "sent" AND past due).
+
+    Two views of money in: ``paid`` is everything paid so far on invoices *issued*
+    in the range, ``received`` is payments *dated* in the range.
     """
+    today = await business_today(session)
+    from_date_parsed = from_date_parsed or date(today.year, 1, 1)
+    to_date_parsed = to_date_parsed or today
     period_filter = and_(
         Invoice.document_type == "invoice",
         Invoice.issue_date >= from_date_parsed,
@@ -328,12 +394,19 @@ async def revenue_summary(
     )
 
     period_rows = await _period_currency_rows(session, period_filter)
-    outstanding_rows = await _outstanding_currency_rows(session, global_filter, utc_now().date())
+    outstanding_rows = await _outstanding_currency_rows(session, global_filter, today)
+    received = await _received_by_currency(session, from_date_parsed, to_date_parsed)
     default_cur = await default_currency(session)
 
-    per_currency = _merge_currency_buckets(period_rows, outstanding_rows, default_cur)
+    per_currency = _merge_currency_buckets(period_rows, outstanding_rows, received, default_cur)
     primary = pick_primary_currency(per_currency, default_cur)
-    breakdown = await _period_breakdown(session, period_filter, group_by, primary)
+    breakdown = await _period_breakdown(
+        session,
+        period_filter,
+        _received_filter(from_date_parsed, to_date_parsed),
+        group_by,
+        primary,
+    )
 
     return {
         "period": f"{from_date_parsed} to {to_date_parsed}",
@@ -343,6 +416,21 @@ async def revenue_summary(
         "other_currencies": [c for c in per_currency if c != primary],
         "breakdown": breakdown,
     }
+
+
+def _rate_into(base_currency: str, row: Row[Any]) -> Decimal | None:
+    """The invoice's rate into ``base_currency``, or None if it has none.
+
+    A rate recorded against another default currency says nothing about this one. A
+    rate with no recorded base is trusted: only one entered by hand on an invoice
+    older than exchange rates looks like that.
+    """
+    base = base_currency.upper()
+    if (row.currency_code or base).upper() == base:
+        return Decimal("1")
+    if (row.base_currency_code or base).upper() != base:
+        return None
+    return row.exchange_rate
 
 
 async def consolidated_summary(
@@ -355,8 +443,9 @@ async def consolidated_summary(
     Multi-currency totals are otherwise never combined (see the module docstring).
     This opt-in view converts each invoice using the exchange rate captured on it
     at issue time, and is explicit about what it could not convert: invoices with
-    no recorded rate are excluded and counted in ``uncovered``, so a partial
-    picture can never be mistaken for a complete one.
+    no recorded rate, or a rate into a previous default currency, are excluded and
+    counted in ``uncovered``, so a partial picture can never be mistaken for a
+    complete one.
     """
     profile = await BusinessProfile.get(session)
     base_currency = (profile.default_currency_code if profile else None) or "USD"
@@ -378,6 +467,7 @@ async def consolidated_summary(
                 Invoice.total,
                 Invoice.amount_paid,
                 Invoice.exchange_rate,
+                Invoice.base_currency_code,
             ).where(*conditions)
         )
     ).all()
@@ -390,15 +480,16 @@ async def consolidated_summary(
     uncovered_currencies: dict[str, int] = {}
 
     for row in rows:
-        if row.exchange_rate is None:
+        rate = _rate_into(base_currency, row)
+        if rate is None:
             uncovered_count += 1
             currency = row.currency_code or base_currency
             uncovered_currencies[currency] = uncovered_currencies.get(currency, 0) + 1
             continue
 
         covered_count += 1
-        total_base = convert_to_base(row.total or 0, row.exchange_rate) or Decimal("0.00")
-        paid_base = convert_to_base(row.amount_paid or 0, row.exchange_rate) or Decimal("0.00")
+        total_base = convert_to_base(row.total or 0, rate) or Decimal("0.00")
+        paid_base = convert_to_base(row.amount_paid or 0, rate) or Decimal("0.00")
 
         # Money taken against a draft or cancelled invoice is not billed revenue.
         if row.status in BILLED_STATUSES:
@@ -419,7 +510,7 @@ async def consolidated_summary(
         "coverage": {
             "converted_invoices": covered_count,
             "total_invoices": total_count,
-            # Invoices with no recorded rate are NOT in the totals above.
+            # Invoices with no usable rate are NOT in the totals above.
             "uncovered_invoices": uncovered_count,
             "uncovered_by_currency": uncovered_currencies,
             "complete": uncovered_count == 0,
@@ -444,6 +535,10 @@ async def client_lifetime_values(
             "total_invoiced_formatted": format_currency(stat["total_invoiced"], stat["currency"]),
             "total_paid": str(stat["total_paid"]),
             "total_paid_formatted": format_currency(stat["total_paid"], stat["currency"]),
+            "total_outstanding": str(stat["total_outstanding"]),
+            "total_outstanding_formatted": format_currency(
+                stat["total_outstanding"], stat["currency"]
+            ),
             "invoice_count": stat["invoice_count"],
             "paid_invoice_count": stat["paid_invoice_count"],
             "by_currency": stat["by_currency"],

@@ -38,7 +38,7 @@
           class="input"
           min="0"
           max="100"
-          step="0.01"
+          step="0.001"
           placeholder="e.g. 10"
           bind:value={taxRate}
         />

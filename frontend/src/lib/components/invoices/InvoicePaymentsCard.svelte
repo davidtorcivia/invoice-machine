@@ -112,7 +112,7 @@
             </div>
             <button
               type="button"
-              class="btn-danger-text"
+              class="btn btn-ghost btn-sm btn-danger-text"
               onclick={() => ondelete?.(payment)}
               disabled={busy}
               aria-label="Delete payment of {payment.amount}"

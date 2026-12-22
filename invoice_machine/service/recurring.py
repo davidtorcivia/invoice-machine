@@ -2,21 +2,30 @@
 
 import json
 import logging
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 from dateutil.relativedelta import relativedelta
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from invoice_machine.database import BusinessProfile, Client, RecurringSchedule
+from invoice_machine.database import (
+    BusinessProfile,
+    Client,
+    Invoice,
+    InvoiceEvent,
+    RecurringSchedule,
+)
 from invoice_machine.service.common import (
+    normalize_currency_code,
     normalize_line_items,
+    resolve_currency,
     run_per_row,
     validate_document_fields,
 )
-from invoice_machine.service.reminders import business_now
-from invoice_machine.utils import utc_now
+from invoice_machine.service.events import EMAIL_FAILED, EMAILED, list_events, record_event
+from invoice_machine.service.reminders import business_today
+from invoice_machine.utils import ensure_utc, utc_now
 
 logger = logging.getLogger(__name__)
 
@@ -82,9 +91,85 @@ def validate_recurring_schedule(
 # outage (or a misconfigured far-past next_invoice_date) can't flood the system.
 _MAX_CATCHUP_PER_SCHEDULE = 366
 
+# Marks an email failure as the schedule's own, so only those are retried.
+_EMAIL_SOURCE = "schedule"
+_MAX_EMAIL_ATTEMPTS = 5
+_EMAIL_RETRY_WINDOW = timedelta(days=7)
 
-async def _business_today(session: AsyncSession) -> date:
-    return business_now(await BusinessProfile.get(session)).date()
+
+def _validated_items(line_items: list) -> list[dict]:
+    """Reject bad items at save time rather than on every later generation run."""
+    if not line_items:
+        raise ValueError("Add at least one line item: the schedule would create empty invoices")
+    try:
+        return normalize_line_items(line_items)
+    except ArithmeticError:  # past Decimal's precision, e.g. a price of 1e30
+        raise ValueError("A line item's price or quantity is too large") from None
+
+
+def _realign_in_period(
+    pending: date,
+    frequency: str,
+    schedule_day: int,
+    schedule_month: int | None,
+    quarter_month: int,
+) -> date:
+    """Move a pending date to the new alignment without leaving its week, month, quarter or year."""
+    if frequency == "weekly":
+        return pending + timedelta(days=schedule_day - pending.weekday())
+    if frequency == "monthly":
+        return _replace_with_valid_day(pending, schedule_day)
+    if frequency == "quarterly":
+        return _align_to_quarter_month(pending, quarter_month, schedule_day)
+    if frequency == "yearly":
+        return _align_to_year_month(pending, schedule_month, schedule_day)
+    return pending
+
+
+async def _last_billed_date(session: AsyncSession, schedule: RecurringSchedule) -> date | None:
+    """The last billed period, or for schedules billed before that was stored, the last invoice's date.
+
+    Treating a manually triggered invoice as billed can delay the next invoice, but
+    ignoring it could bill the same period twice.
+    """
+    if schedule.last_period_date is not None:
+        return schedule.last_period_date
+    if schedule.last_invoice_id is None:
+        return None
+    invoice = await session.get(Invoice, schedule.last_invoice_id)
+    return invoice.issue_date if invoice else None
+
+
+async def _next_date_for_new_cadence(
+    session: AsyncSession,
+    schedule: RecurringSchedule,
+    frequency: str,
+    schedule_day: int,
+    schedule_month: int | None,
+    quarter_month: int,
+) -> date:
+    """The next invoice date after a cadence edit, without skipping or repeating a period.
+
+    A schedule that has never billed starts afresh from today. Otherwise a new day or
+    month moves the pending date inside its own period, and a new frequency starts
+    where billing stood: at the pending date if that was missed, else from today, and
+    never on or before the last billed date.
+    """
+    today = await business_today(session)
+    last_billed = await _last_billed_date(session, schedule)
+    cadence = (frequency, schedule_day, schedule_month, quarter_month)
+    if last_billed is None:
+        return RecurringService.initial_next_date(today, *cadence)
+
+    pending = schedule.next_invoice_date
+    if frequency == schedule.frequency:
+        realigned = _realign_in_period(pending, *cadence)
+        return max(realigned, today) if pending >= today else realigned
+
+    # initial_next_date can return the day it is given, except for daily and weekly.
+    step = timedelta(days=0 if frequency in ("daily", "weekly") else 1)
+    reached = pending - timedelta(days=1) if pending < today else today - step
+    return RecurringService.initial_next_date(max(last_billed, reached) + step, *cadence)
 
 
 def _dump_payment_methods(value: list[str] | str | None) -> str | None:
@@ -107,6 +192,7 @@ async def _advance_schedule(
         raise RuntimeError(f"Recurring schedule {schedule_id} disappeared mid-run")
 
     schedule.last_invoice_id = invoice_id
+    schedule.last_period_date = period_date
     schedule.next_invoice_date = RecurringService.calculate_next_date(
         period_date,
         schedule.frequency,
@@ -130,8 +216,8 @@ class RecurringService:
         client_id: int,
         name: str,
         frequency: str,
-        schedule_day: int = 1,
-        currency_code: str = "USD",
+        schedule_day: int | None = None,
+        currency_code: str | None = None,
         payment_terms_days: int = 30,
         notes: str | None = None,
         line_items: list | None = None,
@@ -140,7 +226,7 @@ class RecurringService:
         tax_name: str | None = None,
         next_invoice_date: date | None = None,
         schedule_month: int | None = None,
-        quarter_month: int = 1,
+        quarter_month: int | None = None,
         use_default_notes: int = 1,
         show_payment_instructions: int = 1,
         selected_payment_methods: list[str] | str | None = None,
@@ -148,7 +234,24 @@ class RecurringService:
         email_subject_template: str | None = None,
         email_body_template: str | None = None,
     ) -> RecurringSchedule:
-        """Create a new recurring schedule."""
+        """Create a new recurring schedule.
+
+        Timing left out is read from ``next_invoice_date``: a monthly schedule first
+        billed on the 20th must not bill again on the 1st. The currency falls back to
+        the client's, then the business default.
+        """
+        if next_invoice_date is not None:
+            if schedule_day is None and frequency != "daily":
+                schedule_day = (
+                    next_invoice_date.weekday() if frequency == "weekly" else next_invoice_date.day
+                )
+            if schedule_month is None and frequency == "yearly":
+                schedule_month = next_invoice_date.month
+            if quarter_month is None and frequency == "quarterly":
+                quarter_month = (next_invoice_date.month - 1) % 3 + 1
+        schedule_day = 1 if schedule_day is None else schedule_day
+        quarter_month = 1 if quarter_month is None else quarter_month
+
         validate_recurring_schedule(
             frequency,
             schedule_day,
@@ -161,20 +264,19 @@ class RecurringService:
         client = await session.get(Client, client_id)
         if client is None or client.deleted_at is not None:
             raise ValueError(f"Client {client_id} not found")
+        currency_code = resolve_currency(currency_code, client, await BusinessProfile.get(session))
 
         if next_invoice_date is None:
             next_invoice_date = RecurringService.initial_next_date(
-                await _business_today(session),
+                await business_today(session),
                 frequency,
                 schedule_day,
                 schedule_month,
                 quarter_month,
             )
 
-        # Validate items now so a bad description/quantity/price is rejected at
-        # save time rather than failing on every later generation run.
         if line_items is not None:
-            line_items = normalize_line_items(line_items)
+            line_items = _validated_items(line_items)
 
         schedule = RecurringSchedule(
             client_id=client_id,
@@ -281,9 +383,9 @@ class RecurringService:
         kwargs = {k: v for k, v in kwargs.items() if k in RecurringService._UPDATABLE_FIELDS}
 
         if "line_items" in kwargs and kwargs["line_items"] is not None:
-            kwargs["line_items"] = json.dumps(
-                normalize_line_items(kwargs["line_items"]), default=str
-            )
+            kwargs["line_items"] = json.dumps(_validated_items(kwargs["line_items"]), default=str)
+        if "currency_code" in kwargs:
+            kwargs["currency_code"] = normalize_currency_code(kwargs["currency_code"])
         if "selected_payment_methods" in kwargs:
             kwargs["selected_payment_methods"] = _dump_payment_methods(
                 kwargs["selected_payment_methods"]
@@ -318,9 +420,10 @@ class RecurringService:
             or new_schedule_month != schedule.schedule_month
             or new_quarter_month != (schedule.quarter_month or 1)
         )
-        if cadence_changed and "next_invoice_date" not in kwargs:
-            kwargs["next_invoice_date"] = RecurringService.initial_next_date(
-                await _business_today(session),
+        if cadence_changed and kwargs.get("next_invoice_date") is None:
+            kwargs["next_invoice_date"] = await _next_date_for_new_cadence(
+                session,
+                schedule,
                 new_frequency,
                 new_schedule_day,
                 new_schedule_month,
@@ -334,7 +437,7 @@ class RecurringService:
                 continue
             setattr(schedule, key, value)
         if resumed:
-            RecurringService.skip_missed_periods(schedule, await _business_today(session))
+            RecurringService.skip_missed_periods(schedule, await business_today(session))
 
         schedule.updated_at = utc_now()
         await session.commit()
@@ -372,7 +475,7 @@ class RecurringService:
             return False
 
         if not schedule.is_active:
-            RecurringService.skip_missed_periods(schedule, await _business_today(session))
+            RecurringService.skip_missed_periods(schedule, await business_today(session))
         schedule.is_active = 1
         schedule.updated_at = utc_now()
         await session.commit()
@@ -481,6 +584,8 @@ class RecurringService:
             tax_name=schedule.tax_name,
             show_payment_instructions=bool(schedule.show_payment_instructions),
             selected_payment_methods=schedule.selected_payment_methods,
+            schedule_id=schedule.id,
+            from_stored=True,
             commit=False,
         )
 
@@ -488,28 +593,68 @@ class RecurringService:
     async def _auto_email_invoice(
         session: AsyncSession, schedule: RecurringSchedule, invoice_id: int
     ) -> dict | None:
-        """Email a freshly generated invoice when the schedule opts in.
+        """Email a generated invoice when the schedule opts in.
 
-        A delivery failure is logged and reported but never aborts generation —
-        the invoice itself is already committed.
+        A delivery failure is recorded on the invoice and reported but never aborts
+        generation: the invoice itself is already committed. A failure may roll back,
+        which expires ``schedule``, so callers must re-fetch it before reading it.
         """
         if not schedule.auto_email_enabled:
             return None
 
+        from invoice_machine.email import expand_subject, expand_template
         from invoice_machine.service.email import send_invoice_email
+        from invoice_machine.service.stripe_links import ensure_payment_link
 
+        schedule_id = schedule.id
+        subject = schedule.email_subject_template
+        body = schedule.email_body_template
+        # Resending cannot fix an empty invoice, and would send the owner's half-filled draft.
+        retry = True
         try:
-            return await send_invoice_email(
+            invoice = await session.get(Invoice, invoice_id)
+            if invoice is None:
+                raise ValueError(f"Invoice {invoice_id} not found")
+            if not invoice.items:
+                retry = False
+                raise ValueError(
+                    "The schedule has no line items, so its empty invoice was not emailed"
+                )
+            profile = await BusinessProfile.get_or_create(session)
+            # send_invoice_email takes final text: it only expands the profile's templates.
+            # The link has to exist first or {payment_link} goes out blank.
+            await ensure_payment_link(session, profile, invoice)
+            result = await send_invoice_email(
                 session,
                 invoice_id,
-                subject=schedule.email_subject_template or None,
-                body=schedule.email_body_template or None,
+                subject=expand_subject(subject, invoice, profile) if subject else None,
+                body=expand_template(body, invoice, profile) if body else None,
+                source=_EMAIL_SOURCE,
+                schedule_id=schedule_id,
             )
         except Exception as exc:
+            await session.rollback()
             logger.error(
-                "Auto-email for recurring schedule %s failed: %s", schedule.id, exc, exc_info=True
+                "Auto-email for recurring schedule %s failed: %s", schedule_id, exc, exc_info=True
             )
-            return {"success": False, "error": str(exc)}
+            result = {"success": False, "error": str(exc) or type(exc).__name__}
+
+        if not result.get("success") and not result.get("event_recorded"):
+            try:
+                await record_event(
+                    session,
+                    invoice_id,
+                    EMAIL_FAILED,
+                    error=result.get("error"),
+                    source=_EMAIL_SOURCE,
+                    schedule_id=schedule_id,
+                    retry=None if retry else False,
+                )
+                await session.commit()
+            except Exception:
+                await session.rollback()
+                logger.exception("Could not record the failed email for invoice %s", invoice_id)
+        return result
 
     @staticmethod
     async def process_due_schedules(session: AsyncSession) -> list[dict]:
@@ -521,7 +666,7 @@ class RecurringService:
         next_invoice_date is advanced and committed after each invoice, so a
         crash mid-run cannot regenerate already-billed periods.
         """
-        today = await _business_today(session)
+        today = await business_today(session)
         result = await session.execute(
             select(RecurringSchedule.id)
             .join(Client, RecurringSchedule.client_id == Client.id)
@@ -542,8 +687,11 @@ class RecurringService:
             schedule_name = schedule.name
             pending.update(name=schedule_name, generated=0)
 
-            while schedule.next_invoice_date <= today and pending["generated"] < (
-                _MAX_CATCHUP_PER_SCHEDULE
+            while (
+                schedule.is_active
+                and schedule.client.deleted_at is None
+                and schedule.next_invoice_date <= today
+                and pending["generated"] < _MAX_CATCHUP_PER_SCHEDULE
             ):
                 period_date = schedule.next_invoice_date
                 invoice = await RecurringService._create_invoice_from_schedule(
@@ -565,12 +713,24 @@ class RecurringService:
                 )
                 if email_result is not None:
                     entry["emailed"] = bool(email_result.get("success"))
+                    if email_result.get("refused"):
+                        entry["refused"] = email_result["refused"]
                     if not email_result.get("success"):
                         entry["email_error"] = email_result.get("error")
                 results.append(entry)
 
+                # From the database, not the session: sending takes seconds, and the
+                # owner may have paused, edited or triggered the schedule meanwhile.
+                refreshed = await session.get(
+                    RecurringSchedule, schedule_id, populate_existing=True
+                )
+                if refreshed is None:
+                    return
+                schedule = refreshed
+
             if (
-                pending["generated"] >= _MAX_CATCHUP_PER_SCHEDULE
+                schedule.is_active
+                and pending["generated"] >= _MAX_CATCHUP_PER_SCHEDULE
                 and schedule.next_invoice_date <= today
             ):
                 logger.warning(
@@ -611,14 +771,19 @@ class RecurringService:
         if not schedule:
             return {"success": False, "error": "Schedule not found"}
 
-        today = await _business_today(session)
+        today = await business_today(session)
         try:
             invoice = await RecurringService._create_invoice_from_schedule(session, schedule, today)
 
+            # A numbering retry inside create_invoice rolls back and expires the instance.
+            schedule = await session.get(RecurringSchedule, schedule_id)
+            if schedule is None:
+                raise ValueError("Schedule not found")
             schedule.last_invoice_id = invoice.id
             # Advance only if this manual run covers the pending period; otherwise
             # an ad-hoc invoice would silently cancel the next scheduled billing.
             if schedule.next_invoice_date <= today:
+                schedule.last_period_date = schedule.next_invoice_date
                 schedule.next_invoice_date = RecurringService.calculate_next_date(
                     schedule.next_invoice_date,
                     schedule.frequency,
@@ -638,6 +803,8 @@ class RecurringService:
             email_result = await RecurringService._auto_email_invoice(session, schedule, invoice.id)
             if email_result is not None:
                 result["emailed"] = bool(email_result.get("success"))
+                if email_result.get("refused"):
+                    result["refused"] = email_result["refused"]
                 if not email_result.get("success"):
                     result["email_error"] = email_result.get("error")
             return result
@@ -647,4 +814,89 @@ class RecurringService:
             logger.error(
                 "Manual trigger of schedule %s failed: %s", schedule_id, exc, exc_info=True
             )
-            return {"success": False, "error": str(exc)}
+            if isinstance(exc, ValueError):
+                return {"success": False, "error": str(exc)}
+            return {
+                "success": False,
+                "error": "The invoice could not be created. Try again; the server log has the details.",
+            }
+
+
+async def retry_failed_auto_emails(session: AsyncSession) -> list[dict]:
+    """Resend scheduled invoices whose automatic email failed. Never raises.
+
+    Without this, one mail server outage at generation time leaves that month's
+    invoices as unsent drafts, which overdue marking and reminders both ignore.
+    """
+    results: list[dict] = []
+
+    async def resend(invoice: Invoice) -> None:
+        invoice_id, invoice_number = invoice.id, invoice.invoice_number
+        emails = [
+            event
+            for event in await list_events(session, invoice_id)
+            if event["type"] in (EMAILED, EMAIL_FAILED)
+        ]
+        latest = emails[0]
+        detail = latest["detail"]
+        # Any later send, or attempt by hand, means the owner has taken over.
+        if latest["type"] != EMAIL_FAILED or detail.get("source") != _EMAIL_SOURCE:
+            return
+        attempts = sum(event["detail"].get("source") == _EMAIL_SOURCE for event in emails)
+        if detail.get("retry") is False or attempts >= _MAX_EMAIL_ATTEMPTS:
+            return
+        # Edited since: the owner is working on it, and an hourly job must not send a
+        # half-finished invoice. Retry in Needs attention still does.
+        edited_at = ensure_utc(invoice.updated_at)
+        failed_at = ensure_utc(datetime.fromisoformat(latest["created_at"]))
+        if edited_at and failed_at and edited_at > failed_at:
+            return
+
+        schedule = await session.get(RecurringSchedule, detail.get("schedule_id") or 0)
+        # Deleted, or the invoice was moved to a client the schedule was not set up for.
+        if schedule is None or schedule.client_id != invoice.client_id:
+            return
+        if schedule.client.deleted_at is not None:
+            return
+        # Not an attempt: the owner may take longer to add an address than the attempts last.
+        if not (invoice.client_email or schedule.client.email or "").strip():
+            return
+
+        result = await RecurringService._auto_email_invoice(session, schedule, invoice_id)
+        if result is None:
+            return
+        results.append(
+            {
+                "invoice_id": invoice_id,
+                "invoice_number": invoice_number,
+                "attempt": attempts + 1,
+                "success": bool(result.get("success")),
+                **({"error": result["error"]} if result.get("error") else {}),
+            }
+        )
+
+    async def record_failure(invoice_id: int, exc: Exception) -> None:
+        logger.error("Retrying the email for invoice %s failed: %s", invoice_id, exc, exc_info=True)
+        results.append({"invoice_id": invoice_id, "success": False, "error": str(exc)})
+
+    try:
+        profile = await BusinessProfile.get(session)
+        if profile is None or not profile.smtp_enabled:
+            return []
+        candidates = await session.execute(
+            select(Invoice.id)
+            .join(InvoiceEvent, InvoiceEvent.invoice_id == Invoice.id)
+            .where(
+                Invoice.status == "draft",
+                Invoice.deleted_at.is_(None),
+                InvoiceEvent.type == EMAIL_FAILED,
+                InvoiceEvent.created_at >= utc_now() - _EMAIL_RETRY_WINDOW,
+            )
+            .distinct()
+            .order_by(Invoice.id)
+        )
+        await run_per_row(session, Invoice, list(candidates.scalars()), resend, record_failure)
+    except Exception:
+        await session.rollback()
+        logger.exception("Retrying failed schedule emails stopped early")
+    return results

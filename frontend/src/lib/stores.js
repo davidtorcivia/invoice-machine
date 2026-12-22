@@ -176,19 +176,46 @@ export const toast = createToastStore();
 
 // ===== Formatters =====
 
+// Same list as service/common.py, so the screen, the PDF and the server's rounding
+// agree. Intl's own list differs from it for the krona and the ariary.
+const ZERO_DECIMAL_CURRENCIES = new Set(
+  'BIF CLP DJF GNF JPY KMF KRW MGA PYG RWF UGX VND VUV XAF XOF XPF'.split(' ')
+);
+
+/** Decimals an amount is rounded to. @param {string} currency */
+export const currencyDecimals = (currency) => (ZERO_DECIMAL_CURRENCIES.has(currency) ? 0 : 2);
+
 export const formatCurrency = (amount, currency = 'USD') => {
   const num = typeof amount === 'string' ? parseFloat(amount) : Number(amount);
   const safe = Number.isFinite(num) ? num : 0;
+  // A price of 0.50 yen a word is valid, so a fraction is shown when there is one.
+  const digits = currencyDecimals(currency) === 0 && Number.isInteger(Number(safe.toFixed(2))) ? 0 : 2;
   try {
     return new Intl.NumberFormat('en-US', {
       style: 'currency',
       currency: currency || 'USD',
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
     }).format(safe);
   } catch {
     // Unknown/invalid currency code: fall back to amount + code.
     return `${safe.toFixed(2)} ${currency}`;
   }
 };
+
+/**
+ * One line per currency other than the headline one. Currencies are never added
+ * together, so each needs its own line or it would go unseen.
+ *
+ * @param {Record<string, any> | null | undefined} byCurrency
+ * @param {string} headline currency already shown
+ * @param {(totals: any) => string | number | null | undefined} pick
+ */
+export function otherCurrencyLines(byCurrency, headline, pick) {
+  return Object.entries(byCurrency || {})
+    .filter(([code, totals]) => code !== headline && Number(pick(totals)))
+    .map(([code, totals]) => formatCurrency(pick(totals), code));
+}
 
 /** @param {Date} date */
 const toLocalIsoDate = (date) => {
@@ -209,14 +236,28 @@ export const addDays = (isoDate, days) => {
   return toLocalIsoDate(new Date(year, month - 1, day + days));
 };
 
+/**
+ * A datetime is an instant. The API's are UTC, and SQLite drops the offset, so a bare
+ * one is read as UTC too.
+ *
+ * @param {string} str
+ */
+const parseInstant = (str) => new Date(/(Z|[+-]\d\d:?\d\d)$/i.test(str) ? str : `${str}Z`);
+
+/** An API datetime in the reader's own timezone, such as "Dec 2, 2026, 3:04 PM". */
+export const formatDateTime = (dateStr) => {
+  const date = parseInstant(String(dateStr || ''));
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });
+};
+
 export const formatDate = (dateStr, format = 'short') => {
   if (!dateStr) return '';
   const str = String(dateStr);
   let date;
   if (str.includes('T')) {
-    // A datetime is an instant: show its local day. The API's datetimes are UTC,
-    // and SQLite drops the offset, so a bare one is read as UTC too.
-    date = new Date(/(Z|[+-]\d\d:?\d\d)$/i.test(str) ? str : `${str}Z`);
+    // Show an instant's local day.
+    date = parseInstant(str);
     if (Number.isNaN(date.getTime())) return '';
   } else {
     // A bare date is a calendar day; new Date("YYYY-MM-DD") would parse it as UTC.

@@ -45,6 +45,7 @@ class BusinessProfileSchema(BaseModel):
     payment_methods: str | None = None  # JSON string: [{id, name, instructions}]
     theme_preference: str = "system"
     app_base_url: str | None = None  # App base URL for links
+    client_links_enabled: bool = False
     # Tax settings
     default_tax_enabled: bool = False
     default_tax_rate: str | None = None
@@ -116,9 +117,13 @@ async def update_profile(
     session: AsyncSession = Depends(get_session),
 ) -> BusinessProfile:
     """Update business profile."""
+    from invoice_machine.service.stripe_links import repoint_client_links
+
     profile = await BusinessProfile.get_or_create(session)
     apply_profile_updates(profile, updates.model_dump(exclude_unset=True))
     profile.updated_at = utc_now()
+    if "app_base_url" in updates.model_fields_set:
+        await repoint_client_links(session, profile)
     await session.commit()
     await session.refresh(profile)
 

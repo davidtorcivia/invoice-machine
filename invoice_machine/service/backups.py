@@ -8,11 +8,13 @@ import shutil
 import sqlite3
 import tarfile
 import tempfile
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import boto3
 from botocore.config import Config
+from botocore.exceptions import ClientError
 
 from invoice_machine.config import get_settings
 from invoice_machine.utils import refuse_disallowed_url, utc_now
@@ -38,6 +40,12 @@ BACKUP_GLOBS = (
     "invoicely_backup_*.tar*",
     "invoicely_backup_*.db*",
 )
+
+# The automatic safety copies taken before a restore.
+PRE_RESTORE_GLOB = "pre_restore_*.db"
+
+DEFAULT_S3_PREFIX = "invoice-machine-backups"
+_S3_BACKUP_NAMES = ("invoice_machine_backup_", "invoicely_backup_")
 
 
 def _is_tar_backup(path: Path) -> bool:
@@ -178,20 +186,43 @@ class BackupService:
             config=Config(signature_version="s3v4"),
         )
 
+    def _s3_prefix(self) -> str:
+        """The configured key prefix. Blank means the default: a stored null would
+        otherwise become a literal "None/" folder."""
+        return (self.s3_config or {}).get("prefix") or DEFAULT_S3_PREFIX
+
+    def _s3_backups(self, s3_client) -> Iterator[tuple[str, dict]]:
+        """Yield (filename, object) for each backup this app wrote under its prefix.
+
+        Cleanup deletes what this yields, so it must never match anything else: a
+        bare prefix also matches "<prefix>-staging/..." and whatever else shares the
+        bucket. The prefix is used exactly as stored, since a trailing slash in it is
+        part of the existing keys.
+        """
+        folder = f"{self._s3_prefix()}/"
+        pages = s3_client.get_paginator("list_objects_v2").paginate(
+            Bucket=(self.s3_config or {}).get("bucket"), Prefix=folder
+        )
+        for page in pages:
+            for obj in page.get("Contents", []):
+                filename = obj["Key"].removeprefix(folder)
+                if "/" not in filename and filename.startswith(_S3_BACKUP_NAMES):
+                    yield filename, obj
+
     def _upload_to_s3(self, local_path: Path, filename: str):
         """Upload a backup to S3-compatible storage."""
         if not self.s3_config:
             raise ValueError("S3 configuration not provided")
         s3_client = self._s3_client()
         bucket = self.s3_config.get("bucket")
-        prefix = self.s3_config.get("prefix", "invoice-machine-backups")
-        s3_client.upload_file(str(local_path), bucket, f"{prefix}/{filename}")
+        s3_client.upload_file(str(local_path), bucket, f"{self._s3_prefix()}/{filename}")
 
     def list_backups(self) -> list[dict]:
-        """List all local backups sorted newest first."""
+        """List all local backups sorted newest first, pre-restore copies included."""
         backups = []
         seen: set[str] = set()
-        for pattern in BACKUP_GLOBS:
+        # Added here and not to BACKUP_GLOBS, which cleanup prunes by age.
+        for pattern in (*BACKUP_GLOBS, PRE_RESTORE_GLOB):
             for path in self.backup_dir.glob(pattern):
                 if path.name in seen:
                     continue
@@ -208,11 +239,19 @@ class BackupService:
                         "size_bytes": stat.st_size,
                         "created_at": created.isoformat(),
                         "compressed": path.suffix == ".gz",
+                        "pre_restore": pattern == PRE_RESTORE_GLOB,
                     }
                 )
 
         backups.sort(key=lambda backup: backup["created_at"], reverse=True)
         return backups
+
+    def newest_backup_at(self) -> datetime | None:
+        """When the latest local backup was taken, ignoring pre-restore copies."""
+        for backup in self.list_backups():
+            if not backup["pre_restore"]:
+                return datetime.fromisoformat(backup["created_at"])
+        return None
 
     def cleanup_old_backups(self) -> int:
         """Delete local and optional S3 backups older than retention_days.
@@ -250,7 +289,7 @@ class BackupService:
     def _cleanup_pre_restore_backups(self) -> int:
         """Keep only the most recent _MAX_PRE_RESTORE_BACKUPS pre-restore copies."""
         pre_restore = sorted(
-            self.backup_dir.glob("pre_restore_*.db"),
+            self.backup_dir.glob(PRE_RESTORE_GLOB),
             key=lambda p: (
                 _parse_backup_timestamp(p.name) or datetime.fromtimestamp(p.stat().st_mtime, tz=UTC)
             ),
@@ -268,13 +307,11 @@ class BackupService:
             return 0
 
         s3_client = self._s3_client()
-
         bucket = self.s3_config.get("bucket")
-        prefix = self.s3_config.get("prefix", "invoice-machine-backups")
-        response = s3_client.list_objects_v2(Bucket=bucket, Prefix=prefix)
 
         deleted = 0
-        for obj in response.get("Contents", []):
+        # Listed in full first: deleting while paging can skip entries.
+        for _, obj in list(self._s3_backups(s3_client)):
             # boto3 returns a tz-aware LastModified and cutoff (from utc_now()) is
             # also tz-aware; stripping either tzinfo makes the comparison a TypeError.
             if obj["LastModified"] < cutoff:
@@ -446,7 +483,12 @@ class BackupService:
             "pre_restore_backup": pre_restore_filename,
             "logos_restored": logos_restored,
             "timestamp": utc_now().isoformat(),
-            "message": "Database restored. Every session was ended, so sign in again.",
+            "message": "Database restored. Every session was ended, so sign in again."
+            + (
+                f" The previous data was kept as {pre_restore_filename}."
+                if pre_restore_filename
+                else ""
+            ),
         }
 
     def keep_live_credentials(self, pre_restore_filename: str | None) -> None:
@@ -518,8 +560,12 @@ class BackupService:
         s3_client = self._s3_client()
 
         bucket = self.s3_config.get("bucket")
-        prefix = self.s3_config.get("prefix", "invoice-machine-backups")
-        s3_client.download_file(bucket, f"{prefix}/{filename}", str(local_path))
+        try:
+            s3_client.download_file(bucket, f"{self._s3_prefix()}/{filename}", str(local_path))
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") in ("404", "NoSuchKey"):
+                raise FileNotFoundError(f"Backup not found in S3: {filename}") from exc
+            raise
         return local_path
 
     def list_s3_backups(self) -> list[dict]:
@@ -528,27 +574,15 @@ class BackupService:
             return []
 
         try:
-            s3_client = self._s3_client()
-
-            bucket = self.s3_config.get("bucket")
-            prefix = self.s3_config.get("prefix", "invoice-machine-backups")
-            response = s3_client.list_objects_v2(Bucket=bucket, Prefix=prefix)
-
-            backups = []
-            for obj in response.get("Contents", []):
-                filename = obj["Key"].split("/")[-1]
-                if filename.startswith("invoice_machine_backup_") or filename.startswith(
-                    "invoicely_backup_"
-                ):
-                    backups.append(
-                        {
-                            "filename": filename,
-                            "size_bytes": obj["Size"],
-                            "created_at": obj["LastModified"].isoformat(),
-                            "location": "s3",
-                        }
-                    )
-
+            backups = [
+                {
+                    "filename": filename,
+                    "size_bytes": obj["Size"],
+                    "created_at": obj["LastModified"].isoformat(),
+                    "location": "s3",
+                }
+                for filename, obj in self._s3_backups(self._s3_client())
+            ]
             backups.sort(key=lambda backup: backup["created_at"], reverse=True)
             return backups
         except Exception:

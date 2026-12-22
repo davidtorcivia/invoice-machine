@@ -1,18 +1,21 @@
 <script>
   import Icon from '#lib/components/Icons.svelte';
   import { getNormalizedStatus, statusConfig } from '#lib/invoices/list.js';
+  import { formatCurrency, formatDate } from '#lib/stores.js';
 
   /**
    * @typedef {Object} Props
    * @property {(detail?: any) => void} [onconvert]
    * @property {(detail?: any) => void} [ondelete]
-   * @property {(detail?: any) => void} [onstatuschange]
-   * @property {string} [status]
+   * @property {(status: string) => void} [onstatuschange] a button was pressed
+   * @property {(status: string) => void} [onstatuspick] an option was picked in the select
+   * @property {import('#lib/types.js').Invoice} invoice
    * @property {boolean} [isQuote]
+   * @property {boolean} [busy] a status change is being saved
    */
 
   /** @type {Props} */
-  let { status = 'draft', isQuote = false, onconvert, ondelete, onstatuschange } = $props();
+  let { invoice, isQuote = false, busy = false, onconvert, ondelete, onstatuschange, onstatuspick } = $props();
 
   let statusOptions = $derived(isQuote
     ? [
@@ -37,24 +40,59 @@
   }
 
   let currentStatus = $derived(getNormalizedStatus({
-    status,
+    status: invoice.status,
     document_type: isQuote ? 'quote' : 'invoice'
   }));
+
+  // What is still owed leads while something is; otherwise the total does.
+  let showBalance = $derived(!isQuote && ['draft', 'sent', 'overdue'].includes(currentStatus));
+
+  /** @type {HTMLSelectElement | undefined} */
+  let select = $state();
+  let wasBusy = false;
+  $effect(() => {
+    // Saving disables the control that was used, and it may be gone afterwards, so a
+    // keyboard user would be sent back to the top of the page.
+    if (wasBusy && !busy && document.activeElement === document.body) select?.focus();
+    wasBusy = busy;
+  });
 </script>
 
 <div class="status-banner">
+  <div class="amount">
+    <span class="amount-label">{showBalance ? 'Balance due' : 'Total'}</span>
+    <span class="amount-value">
+      {formatCurrency(showBalance ? invoice.amount_due : invoice.total, invoice.currency_code)}
+    </span>
+    <span class="amount-note">
+      {#if showBalance}
+        {#if invoice.is_partially_paid}of {formatCurrency(invoice.total, invoice.currency_code)},{/if}
+        {#if invoice.due_date}
+          <span class:past-due={invoice.is_overdue}>
+            {invoice.is_overdue ? 'was due' : 'due'} {formatDate(invoice.due_date)}
+          </span>
+        {/if}
+      {:else if currentStatus === 'paid'}
+        Paid in full
+      {/if}
+    </span>
+  </div>
+
   <div class="status-info">
-    <span class="status-label">Status</span>
+    <label class="status-label" for="invoice-status">Status</label>
     <div class="status-select-wrapper">
       <select
+        id="invoice-status"
+        bind:this={select}
+        disabled={busy}
         class="status-select {statusConfig[currentStatus]?.class || 'badge-draft'}"
         value={currentStatus}
         onchange={(event) => {
           // Show the saved status until the parent reloads it, so a failed change leaves no stale pick.
-          const select = getSelectTarget(event);
-          const next = select.value;
-          select.value = currentStatus;
-          onstatuschange?.(next);
+          const target = getSelectTarget(event);
+          const next = target.value;
+          target.value = currentStatus;
+          onstatuspick?.(next);
         }}
       >
         {#each statusOptions as option}
@@ -66,42 +104,42 @@
 
   <div class="status-actions">
     {#if currentStatus === 'draft'}
-      <button class="btn btn-secondary btn-sm" onclick={() => onstatuschange?.('sent')}>
+      <button class="btn btn-secondary btn-sm" disabled={busy} onclick={() => onstatuschange?.('sent')}>
         <Icon name="send" size="sm" />
         Mark as Sent
       </button>
     {/if}
     {#if !isQuote && (currentStatus === 'sent' || currentStatus === 'overdue')}
-      <button class="btn btn-primary btn-sm" onclick={() => onstatuschange?.('paid')}>
+      <button class="btn btn-primary btn-sm" disabled={busy} onclick={() => onstatuschange?.('paid')}>
         <Icon name="check" size="sm" />
         Mark as Paid
       </button>
     {/if}
     {#if !isQuote && currentStatus === 'paid'}
-      <button class="btn btn-secondary btn-sm" onclick={() => onstatuschange?.('sent')}>
+      <button class="btn btn-secondary btn-sm" disabled={busy} onclick={() => onstatuschange?.('sent')}>
         <Icon name="refresh" size="sm" />
         Revert to Sent
       </button>
     {/if}
-    {#if isQuote}
-      <button class="btn btn-primary btn-sm" onclick={() => onconvert?.()}>
+    {#if isQuote && !invoice.converted_to_invoice_id}
+      <button class="btn btn-primary btn-sm" disabled={busy} onclick={() => onconvert?.()}>
         <Icon name="check" size="sm" />
         Convert to Invoice
       </button>
     {/if}
     {#if currentStatus === 'sent' || (!isQuote && currentStatus === 'paid') || currentStatus === 'cancelled'}
-      <button class="btn btn-ghost btn-sm" onclick={() => onstatuschange?.('draft')}>
+      <button class="btn btn-ghost btn-sm" disabled={busy} onclick={() => onstatuschange?.('draft')}>
         <Icon name="pencil" size="sm" />
         Back to Draft
       </button>
     {/if}
     {#if isQuote && currentStatus !== 'cancelled'}
-      <button class="btn btn-secondary btn-sm" onclick={() => onstatuschange?.('cancelled')}>
+      <button class="btn btn-secondary btn-sm" disabled={busy} onclick={() => onstatuschange?.('cancelled')}>
         <Icon name="x" size="sm" />
         Cancel Quote
       </button>
     {/if}
-    <button class="btn btn-ghost btn-sm text-danger" onclick={() => ondelete?.()}>
+    <button class="btn btn-ghost btn-sm text-danger" disabled={busy} onclick={() => ondelete?.()}>
       <Icon name="trash" size="sm" />
       Delete
     </button>
@@ -119,6 +157,31 @@
     border-radius: var(--radius-lg);
     flex-wrap: wrap;
     gap: var(--space-4);
+  }
+
+  .amount {
+    display: flex;
+    flex-direction: column;
+    margin-right: var(--space-4);
+  }
+
+  .amount-label,
+  .amount-note {
+    font-size: 0.8125rem;
+    color: var(--color-text-secondary);
+  }
+
+  .amount-value {
+    font-size: 1.5rem;
+    font-weight: 700;
+    line-height: 1.3;
+    color: var(--color-text);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .past-due {
+    color: var(--color-danger);
+    font-weight: 500;
   }
 
   .status-info {
@@ -202,12 +265,8 @@
       padding: var(--space-4);
     }
 
-    .status-actions {
-      flex-direction: column;
-    }
-
     .status-actions .btn {
-      width: 100%;
+      flex: 1 1 40%;
       justify-content: center;
     }
   }

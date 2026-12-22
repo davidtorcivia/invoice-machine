@@ -12,12 +12,16 @@ Everything runs on a single SQLite file and a single container. No SaaS account,
 - Payment tracking with partial payments, running balances, and A/R aging
 - Hosted card payment links via Stripe, with a signed webhook that reconciles automatically
 - Recurring schedules for retainers and subscriptions
+- Duplicate any invoice or quote, and reuse past line items as you type
 - Tax with per-invoice, per-client, and global defaults
 - Multi-currency, with per-currency totals and an optional converted roll-up
 
 **Getting paid**
 - SMTP delivery of invoice PDFs
+- A web page for each invoice and quote, where clients pay, or accept or decline a quote, without an account
 - Automated payment reminders on a schedule you choose
+- A dashboard list of what needs attention: payments that could not be recorded, overdue invoices, failed emails, forgotten drafts, and quotes waiting on an answer
+- An activity history on every invoice, including who it was emailed to and when
 - Overdue detection and status updates
 
 **Everything else**
@@ -109,6 +113,8 @@ Create an invoice from Invoices > New Invoice, pick a client, add line items wit
 
 Numbers follow `YYYYMMDD-N`, where N restarts each day. Quotes use a `Q-` prefix. Changing the date of an auto-numbered document renumbers it; a number you typed yourself is never overwritten.
 
+**Duplicate** starts a new invoice or quote from an existing one. As you type a line item, the app suggests ones you have billed before at their latest price.
+
 When a client accepts a quote, use **Convert to invoice**. That creates a new invoice carrying the quote's line items, tax, and currency, and links the two together. The quote stays exactly as the client saw it.
 
 ### Payments
@@ -117,41 +123,59 @@ Record payments against an invoice from its detail page. Partial payments are fu
 
 The Reports page shows an accounts receivable aging table, bucketing outstanding balances by how far past due they are. Amounts in different currencies are always reported separately.
 
+Revenue has two figures: what has been paid on invoices issued in the period, and what was received in it by payment date. Use the second for cash-basis tax. Neither counts payments on cancelled, draft or trashed invoices. If you keep a deposit from a cancelled job, add it by hand; the payments CSV lists the payments on cancelled and draft invoices.
+
 ### Online payments
 
 Settings > Online payments connects a Stripe account so clients can pay by card.
 
 1. Create a [restricted API key](https://docs.stripe.com/keys/restricted-api-keys) in Stripe with write access to Checkout Sessions, and paste it in. A restricted key is strongly preferred over a full secret key, so a leaked value cannot move money or read your customer list.
-2. Add a webhook in Stripe pointing at `https://your-server.com/api/webhooks/stripe`, subscribed to `checkout.session.completed`.
+2. Add a webhook in Stripe pointing at `https://your-server.com/api/webhooks/stripe`, subscribed to `checkout.session.completed` and `checkout.session.async_payment_succeeded`. The second one reports bank debits and other payments that take days to clear.
 3. Paste the webhook signing secret back into Settings.
 
-Set the app base URL too. Each invoice then gets a **Create payment link** button. The link is `https://your-server.com/pay/<token>`: it never expires, and each click opens a fresh Stripe checkout for whatever is still outstanding. It appears on the PDF and in emails via the `{payment_link}` placeholder, and completed payments are recorded automatically. The pay page needs no login, so if the app sits behind Cloudflare Access or another login wall, let `/pay/*` through, as you already must for `/api/webhooks/stripe`. Webhook requests are rejected unless they carry a valid Stripe signature within a five-minute window, and each Stripe event is recorded at most once.
+Then set up [client links](#client-links): payable invoices get a **Pay** button on their page, which opens a fresh Stripe checkout for whatever is still outstanding. Completed payments are recorded automatically. If the app sits behind a login wall, let `/api/webhooks/stripe` through. Webhook requests are rejected unless they carry a valid Stripe signature within a five-minute window, and each checkout is recorded at most once.
+
+If a client pays after you cancelled or deleted the invoice, the app cannot record the payment. It then appears first in **Needs attention** and in the invoice's Activity, so you can refund it in Stripe or restore the invoice and record it. The item goes away once you record a payment on that invoice, or after 30 days.
 
 Which card and wallet types appear at checkout is controlled from your Stripe dashboard.
+
+### Client links
+
+Each invoice and quote can have a private web page at `https://your-server.com/pay/<token>`. Your client opens the link, reads the document, downloads the PDF, and pays (if online payments are on) or accepts or declines the quote. They need no account; anyone with the link can open it.
+
+1. Set **Settings > MCP Integration > Application URL** to an address your clients can open.
+2. Turn on **Settings > Client links > Give clients a web page for each invoice and quote**. Every invoice and quote you email then includes its link. With online payments on, payable invoices get one even without this setting.
+3. If the app sits behind Cloudflare Access or another login wall, let `/pay/*` through. Everything the page needs is under that path.
+
+To share a link yourself, open the document and click **Create link**. Clients cannot see a draft until you email it or mark it as sent. **Replace link** turns the old link off. In your own email templates, `{document_link}` is the page, `{payment_link}` is the same link but blank when the client cannot pay online, and `{payment_summary}` is the amount due, due date and link together.
+
+Accepting a quote records the client's name, the date and the total. It is a record of who agreed to what, not an electronic signature. Changing the quote's lines or tax afterwards withdraws the answer.
 
 ### Recurring invoices
 
 Recurring > New Schedule sets up retainers and subscriptions. Choose a client, a frequency (daily, weekly, monthly, quarterly, yearly), and when in the period to bill: a day of the month, a day of the week, which month of the quarter, or which month of the year.
 
-Schedules can carry their own line items, tax, notes, and payment instructions, and can email each generated invoice automatically. Generation runs daily at 02:00 UTC and catches up on any periods missed while the app was down, dating each invoice to its own period. You can also trigger, pause, and resume a schedule by hand.
+Schedules can carry their own line items, tax, notes, and payment instructions, and can email each generated invoice automatically. Generation runs daily at 02:00 UTC and catches up on any periods missed while the app was down, dating each invoice to its own period. You can also trigger, pause, and resume a schedule by hand. If an automatic email fails, the invoice stays a draft, the failure is recorded in its history, and the app tries again every hour, up to 5 attempts in total. It stops trying once you edit the invoice, so you can fix it and send it yourself, and it does not try again when the message may already have been delivered.
 
 ### Email
 
 Settings > Email configures SMTP. Any provider works (Gmail, Fastmail, SendGrid, Mailgun, Postmark). Test the connection, then use **Send email** on any invoice to deliver the PDF.
 
-Subject and body templates live in Settings > Email templates and accept placeholders including `{invoice_number}`, `{client_name}`, `{total}`, `{amount_due}`, `{due_date}`, `{line_items}`, and `{payment_link}`.
+Subject and body templates live in Settings > Email templates and accept placeholders including `{invoice_number}`, `{client_name}`, `{total}`, `{amount_due}`, `{due_date}`, `{line_items}`, `{document_link}`, `{payment_link}`, and `{payment_summary}`.
+
+Invoices go to the client's current email address. Separate several addresses with commas. If the mail server refuses some of them, the invoice still goes to the others, and its history names the ones that were refused. If the server takes a message but never confirms it, the history says it may have been delivered, and the app does not send it again by itself.
 
 ### Payment reminders
 
 Settings > Payment reminders chases unpaid invoices for you. Pick a schedule as day offsets around the due date, for example three days before, then one, seven, and fourteen days after. The sweep checks every hour and sends when the business timezone reaches the send hour (09:00 local by default), both set on the same page. A send hour missed by a restart or a DST change is caught up later that day.
 
-Each offset is sent at most once per invoice. Fully paid invoices are never chased, partially paid ones are chased for the balance, and turning reminders on for an already-overdue invoice sends a single current reminder rather than the whole backlog.
+Each offset is sent at most once per due date, so moving the due date starts the schedule again. Fully paid invoices are never chased, partially paid ones are chased for the balance, and turning reminders on for an already-overdue invoice sends a single current reminder rather than the whole backlog. Offsets whose date had already passed when the client first got the invoice are skipped, so an invoice due on receipt is not chased the same day. For an invoice you marked as sent by hand, that is the day you marked it. To chase one invoice yourself, use **Send reminder** on the invoice page or in the dashboard's Needs attention list. It works whether or not the schedule is on, and asks you to confirm the recipient first.
 
 ### Multi-currency
 
 Invoices carry their own currency, and totals are reported per currency throughout the app. Money in different currencies is never added together.
 
-For a single headline number, add exchange rates in Settings > Exchange rates. A rate is copied onto each invoice when it is issued, so historical invoices keep the rate that applied at the time, and the Reports page gains a converted roll-up. Invoices with no recorded rate are excluded from that roll-up and reported as such, so a partial picture is never presented as a complete one.
+For a single headline number, add exchange rates in Settings > Exchange rates. A rate is copied onto each invoice when it is issued, so historical invoices keep the rate that applied at the time, and the Reports page gains a converted roll-up. Changing your default currency clears the saved rates, because they were rates into the old one. Invoices with no recorded rate are excluded from that roll-up and reported as such, so a partial picture is never presented as a complete one.
 
 ### Export
 
@@ -159,7 +183,7 @@ Reports > Export downloads CSVs of invoices, line items, payments, or clients fo
 
 ### PDFs
 
-Click Download PDF on any invoice. PDFs regenerate when the invoice actually changes and are served from disk otherwise. The download is named `[Client Name] - [Invoice Number].pdf`.
+Click Download PDF on any invoice. PDFs regenerate when the invoice or your business profile changes and are served from disk otherwise. The download is named `[Client Name] - [Invoice Number].pdf`.
 
 ### Search
 
@@ -224,7 +248,7 @@ money, and auto-approve accordingly:
 | `readOnlyHint` | Changes nothing | `list_invoices`, `get_revenue_summary` |
 | `destructiveHint` | Removes or reverses data | `delete_invoice`, `delete_payment` |
 | `idempotentHint` | Safe to retry | `update_client`, `generate_pdf`, `record_payment` |
-| `openWorldHint` | Reaches outside the app | `send_invoice_email`, `test_smtp_connection` |
+| `openWorldHint` | Reaches outside the app | `send_invoice_email`, `send_invoice_reminder`, `test_smtp_connection` |
 
 `record_payment` requires an `idempotency_key`. Replaying the same key returns
 the payment already recorded rather than adding a second one, so a retried call
@@ -234,8 +258,9 @@ the balance. Over REST, `POST /api/invoices/{id}/payments` accepts the same
 thing as an optional `Idempotency-Key` header (optional there because it is the
 browser path).
 
-Two tools additionally **ask before acting**, because their effects cannot be
-undone: `send_invoice_email` and `trigger_recurring_schedule`. The prompt names
+Three tools additionally **ask before acting**, because their effects cannot be
+undone: `send_invoice_email`, `send_invoice_reminder` and
+`trigger_recurring_schedule`. The prompt names
 the actual recipient or schedule. Declining stops the call. Clients that do not
 support elicitation are not blocked — they proceed as before and rely on the
 annotations above for their own approval flow.
@@ -285,6 +310,9 @@ Running locally with Docker, you can use stdio instead:
 - "Show me the aging report, who is more than 60 days late?"
 - "Convert quote Q-20250110-1 to an invoice"
 - "Set up a monthly retainer for Acme, $2,000 on the 1st"
+- "What needs my attention today?"
+- "Duplicate last month's Acme invoice, dated today"
+- "What did I last charge Acme for design work?"
 - "Export this year's payments as CSV"
 - "What is my revenue for 2024 across all currencies?"
 
@@ -293,12 +321,12 @@ Running locally with Docker, you can use stdio instead:
 | Area | Tools |
 |------|-------|
 | Clients | `list_clients`, `get_client`, `create_client`, `update_client`, `delete_client`, `restore_client` |
-| Invoices | `list_invoices`, `get_invoice`, `create_invoice`, `update_invoice`, `delete_invoice`, `restore_invoice`, `convert_quote_to_invoice` |
+| Invoices | `list_invoices`, `get_invoice`, `create_invoice`, `update_invoice`, `delete_invoice`, `restore_invoice`, `duplicate_invoice`, `convert_quote_to_invoice`, `create_client_link`, `replace_client_link`, `get_invoice_activity` |
 | Line items | `add_invoice_item`, `update_invoice_item`, `remove_invoice_item` |
 | Payments | `list_payments`, `record_payment`, `delete_payment`, `get_aging_report` |
 | Recurring | `list_recurring_schedules`, `get_recurring_schedule`, `create_recurring_schedule`, `update_recurring_schedule`, `delete_recurring_schedule`, `pause_recurring_schedule`, `resume_recurring_schedule`, `trigger_recurring_schedule` |
-| Analytics | `get_revenue_summary`, `get_consolidated_summary`, `get_client_lifetime_value`, `get_client_invoice_context` |
-| Email | `send_invoice_email`, `preview_invoice_email`, `get_email_templates`, `update_email_templates`, `test_smtp_connection` |
+| Analytics | `get_needs_attention`, `get_revenue_summary`, `get_consolidated_summary`, `get_client_lifetime_value`, `get_client_invoice_context`, `find_past_line_items` |
+| Email | `send_invoice_email`, `send_invoice_reminder`, `preview_invoice_email`, `get_email_templates`, `update_email_templates`, `test_smtp_connection` |
 | Business profile | `get_business_profile`, `update_business_profile`, `add_payment_method`, `remove_payment_method` |
 | Other | `search`, `export_csv`, `generate_pdf`, `download_pdf`, `list_trash` |
 
@@ -321,7 +349,7 @@ A hosted skill file describing the API lives at `https://your-server.com/SKILL.m
 
 ## Backups
 
-Automatic backups run daily at midnight UTC once enabled under Settings > Backup & Restore. Set a retention period (30 days by default) and optionally upload to any S3-compatible store (AWS S3, Backblaze B2, Cloudflare R2, MinIO).
+Automatic backups run daily at midnight UTC once enabled under Settings > Backup & Restore. If the app was off at that time, the backup is taken at the next start. Settings shows the age of the last backup, in red when one was missed. Set a retention period (30 days by default) and optionally upload to any S3-compatible store (AWS S3, Backblaze B2, Cloudflare R2, MinIO).
 
 Backups are taken through SQLite's online backup API, so they are consistent even while the app is writing. Restoring creates a pre-restore safety copy first, then applies any pending schema migrations, so a backup from an older release comes back usable. A restore keeps the current password and API keys rather than the backup's, and signs everyone out; after restoring onto a fresh install, create new API keys.
 
@@ -330,6 +358,8 @@ The `data/` directory holds everything: database, PDFs, logos, and backups. Copy
 ## Security
 
 **Authentication.** PBKDF2-HMAC-SHA256 with 600,000 iterations, password complexity requirements, login rate limiting, database-backed sessions with 30-day expiry, and CSRF protection via double-submit cookies.
+
+**Forgotten password.** Run `docker exec -it invoice-machine python -m invoice_machine.tasks.reset_password`. It prompts for a new password and signs out every session.
 
 **Credentials at rest.** SMTP passwords, Stripe keys, and S3 credentials are encrypted with Fernet. Plaintext credentials are rejected outright in production.
 
@@ -391,6 +421,8 @@ services:
     volumes:
       - /var/lib/invoice-machine/data:/app/data
     restart: unless-stopped
+    # Time to finish and record an email that is being sent.
+    stop_grace_period: 45s
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')"]
       interval: 30s
@@ -415,11 +447,16 @@ One worker holds a lock and runs these; the times are UTC unless noted.
 | Job | When |
 |-----|------|
 | Database backup | 00:00 |
-| Overdue invoice sweep | 01:00 |
+| Overdue invoice sweep | hourly |
 | Recurring invoice generation | 02:00 |
 | Trash purge | 03:00 |
 | Payment reminders | hourly check; sends at the send hour in the business timezone |
+| Retry of failed automatic emails | hourly |
 | Expired session cleanup | hourly |
+
+At startup the app first catches up in the background on overdue checks, recurring invoices, reminders and a missed backup.
+
+Stopping the app waits up to about 40 seconds for an email that is being sent. If you start the container with `docker run`, add `--stop-timeout 45`.
 
 ## Development
 

@@ -1,7 +1,6 @@
 <script>
   import { preventDefault } from 'svelte/legacy';
 
-  import { goto } from '$app/navigation';
   import { clientsApi } from '#lib/api.js';
   import { createUnsavedGuard } from '#lib/unsavedGuard.js';
   import { toast } from '#lib/stores.js';
@@ -35,8 +34,7 @@
     try {
       const client = await clientsApi.create(buildClientPayload(draft));
       toast.success('Client created successfully');
-      guard.allowLeave();
-      goto(`/clients/${client.id}`);
+      guard.leave(`/clients/${client.id}`);
     } catch (error) {
       toast.error(error.message || 'Failed to create client');
     } finally {
@@ -50,8 +48,7 @@
 
   function confirmDiscard() {
     showDiscardModal = false;
-    guard.allowLeave();
-    goto('/clients');
+    guard.leave('/clients');
   }
 </script>
 

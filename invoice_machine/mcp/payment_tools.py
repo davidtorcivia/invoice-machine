@@ -10,6 +10,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from invoice_machine.presenters import serialize_payment, serialize_payment_ledger
 from invoice_machine.service.invoices import InvoiceService
 from invoice_machine.service.payments import PaymentService
+from invoice_machine.service.reminders import business_today
 
 from .annotations import ADDITIVE_IDEMPOTENT, DESTRUCTIVE, READ_ONLY
 from .context import get_session, mcp
@@ -51,7 +52,7 @@ async def record_payment(
             same key returns the payment already recorded instead of adding a
             second one, so a retried call cannot double-record. Use a fresh key
             for a genuinely separate payment of the same amount.
-        payment_date: Payment date (ISO format, defaults to today UTC)
+        payment_date: Payment date (ISO format, defaults to today in the business timezone)
         method: How it was paid, e.g. "bank_transfer", "card", "cash", "cheque"
         reference: Bank reference / cheque number / transaction ID
         allow_overpayment: Permit an amount larger than the outstanding balance
@@ -61,7 +62,9 @@ async def record_payment(
             session,
             invoice_id,
             amount=amount,
-            payment_date=date.fromisoformat(payment_date) if payment_date else None,
+            payment_date=(
+                date.fromisoformat(payment_date) if payment_date else await business_today(session)
+            ),
             method=method,
             reference=reference,
             notes=notes,
@@ -104,9 +107,10 @@ async def get_aging_report(as_of: str | None = None) -> dict:
     Drafts, quotes, cancelled and fully-paid invoices are excluded.
 
     Args:
-        as_of: Report date (ISO format, defaults to today UTC)
+        as_of: Report date (ISO format, defaults to today in the business timezone)
     """
     async with get_session() as session:
         return await PaymentService.aging_report(
-            session, as_of=date.fromisoformat(as_of) if as_of else None
+            session,
+            as_of=date.fromisoformat(as_of) if as_of else await business_today(session),
         )

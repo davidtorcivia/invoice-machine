@@ -1,6 +1,8 @@
 <script lang="ts">
   import Icon from '#lib/components/Icons.svelte';
   import { focusTrap } from '#lib/focusTrap.js';
+  import { refusedAddresses } from '#lib/invoices/activity.js';
+  import { formatDate } from '#lib/stores.js';
 
   interface Props {
     oncancel?: (detail?: any) => void;
@@ -12,6 +14,8 @@
     emailRecipient?: string;
     emailSubject?: string;
     emailBody?: string;
+    /** The latest email of this document that went out or may have, from lastEmail(). */
+    lastSent?: import('#lib/types.js').InvoiceEvent | null;
   }
 
   let {
@@ -19,21 +23,27 @@
     documentLabel = 'Invoice',
     emailLoading = false,
     emailSending = false,
+    lastSent = null,
     emailRecipient = $bindable(''),
     emailSubject = $bindable(''),
     emailBody = $bindable(''), oncancel, onconfirm }: Props = $props();
+
+  // Closing would not stop a message already on its way.
+  function dismiss() {
+    if (!emailSending) oncancel?.();
+  }
 </script>
 
 {#if show}
   <div class="modal-overlay" role="presentation">
-    <button type="button" class="modal-backdrop" aria-label="Close send email dialog" onclick={() => oncancel?.()}></button>
-    <div class="modal-content email-modal" role="dialog" aria-modal="true" aria-labelledby="send-email-title" tabindex="-1" use:focusTrap={{ onEscape: () => oncancel?.() }}>
+    <button type="button" class="modal-backdrop" aria-label="Close send email dialog" onclick={dismiss}></button>
+    <div class="modal-content email-modal" role="dialog" aria-modal="true" aria-labelledby="send-email-title" tabindex="-1" use:focusTrap={{ onEscape: dismiss }}>
       <div class="modal-header">
         <h2 id="send-email-title" class="modal-title">
-          <Icon name="send" size="md" />
+          <Icon name="mail" size="md" />
           Send {documentLabel} via Email
         </h2>
-        <button class="btn btn-ghost btn-sm" aria-label="Close" onclick={() => oncancel?.()}>
+        <button class="btn btn-ghost btn-sm" aria-label="Close" onclick={dismiss} disabled={emailSending}>
           <Icon name="x" size="sm" />
         </button>
       </div>
@@ -45,11 +55,28 @@
         </div>
       {:else}
         <div class="modal-body">
+          {#if lastSent}
+            <p class="already-sent">
+              <Icon name="info" size="sm" />
+              {#if lastSent.type === 'emailed'}
+                <span>
+                  Already sent to {lastSent.detail.recipient} on {formatDate(lastSent.created_at)}.
+                  {#if refusedAddresses(lastSent.detail)}
+                    The mail server refused {refusedAddresses(lastSent.detail)}.
+                  {/if}
+                </span>
+              {:else}
+                <span>Last try on {formatDate(lastSent.created_at)}: {lastSent.detail.error}</span>
+              {/if}
+            </p>
+          {/if}
+
           <div class="form-group">
             <label for="email-recipient" class="form-label">Recipient Email *</label>
             <input
               id="email-recipient"
               type="email"
+              multiple
               class="input"
               bind:value={emailRecipient}
               placeholder="client@example.com"
@@ -74,14 +101,14 @@
         </div>
 
         <div class="modal-actions">
-          <button class="btn btn-ghost" onclick={() => oncancel?.()}>Cancel</button>
+          <button class="btn btn-ghost" onclick={dismiss} disabled={emailSending}>Cancel</button>
           <button class="btn btn-primary" onclick={() => onconfirm?.()} disabled={emailSending || !emailRecipient}>
             {#if emailSending}
               <span class="spinner-sm"></span>
               Sending...
             {:else}
-              <Icon name="send" size="sm" />
-              Send Email
+              <Icon name="mail" size="sm" />
+              {lastSent ? 'Send Again' : 'Send Email'}
             {/if}
           </button>
         </div>
@@ -156,6 +183,19 @@
 
   .modal-body {
     padding: var(--space-6);
+  }
+
+  .already-sent {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-2);
+    margin-bottom: var(--space-4);
+    padding: var(--space-3);
+    border-radius: var(--radius-md);
+    background: var(--color-warning-light);
+    color: var(--color-warning-text);
+    font-size: var(--text-base);
+    overflow-wrap: anywhere;
   }
 
   .form-group {

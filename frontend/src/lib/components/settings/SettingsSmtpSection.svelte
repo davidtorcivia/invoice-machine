@@ -33,7 +33,7 @@
   }: Props = $props();
 </script>
 
-<CollapsibleSection title="Email Settings (SMTP)" subtitle="Send invoices via email" icon="send" bind:open={open}>
+<CollapsibleSection title="Email Settings (SMTP)" subtitle="Send invoices via email" icon="mail" bind:open={open}>
   <p class="form-hint mb-4">
     Configure SMTP to send invoices directly via email. Leave disabled if you prefer to download and send PDFs manually.
   </p>
@@ -91,7 +91,11 @@
           placeholder={smtpPasswordSet ? '••••••••' : 'Enter password'}
           bind:value={smtpPassword}
         />
-        <p class="form-hint">Leave empty to keep existing password</p>
+        {#if smtpPasswordSet && !smtpUsername && !smtpPassword}
+          <p class="form-hint">Saving without a username also removes the saved password</p>
+        {:else}
+          <p class="form-hint">Leave empty to keep existing password</p>
+        {/if}
       </div>
     </div>
 
@@ -138,7 +142,7 @@
           <span class="spinner-sm"></span>
           Testing...
         {:else}
-          <Icon name="send" size="sm" />
+          <Icon name="mail" size="sm" />
           Test Connection
         {/if}
       </button>

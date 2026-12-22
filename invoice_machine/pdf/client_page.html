@@ -1,0 +1,832 @@
+{#- The page behind a client link: the PDF's document, laid out for a browser. No scripts,
+    and nothing loaded from another host. -#}
+{% macro long_date(value) %}{{ value|strftime('%B') }} {{ value.day }}, {{ value.year }}{% endmacro %}
+{% macro money(value) %}{{ format_money(value, invoice.currency_code) }}{% endmacro %}
+{% set kind = 'quote' if is_quote else 'invoice' %}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="color-scheme" content="light">
+<title>{% if message %}{{ message_title }}{% else %}{{ kind|capitalize }} {{ invoice.invoice_number }} from {{ sender }}{% endif %}</title>
+{# Stops the browser asking the app, which may sit behind a login, for an icon. -#}
+<link rel="icon" href="data:,">
+<style>
+@font-face {
+    font-family: 'Inter';
+    font-weight: 100 900;
+    font-display: swap;
+    src: url('/pay/inter-latin-ext.woff2') format('woff2');
+    unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+    font-family: 'Inter';
+    font-weight: 100 900;
+    font-display: swap;
+    src: url('/pay/inter-latin.woff2') format('woff2');
+    unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+:root {
+    color-scheme: light;
+    --accent: {{ accent }};
+    --accent-text: {{ accent_text }};
+    --ink: #1a1a1a;
+    --ink-medium: #4a4a4a;
+    --ink-light: #5f5f5f;
+    --ink-muted: #6b6b6b;
+    --rule: #e8e8e8;
+    --rule-strong: #d0d0d0;
+    --subtle: #f9f9f9;
+}
+
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
+
+html {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+    font-size: 100%;
+    line-height: 1.5;
+    color: var(--ink);
+    background: #f1f1f0;
+    -webkit-text-size-adjust: 100%;
+}
+
+body {
+    padding: 3rem 1.5rem;
+}
+
+.sheet {
+    max-width: 51rem;
+    margin: 0 auto;
+    padding: 3.5rem 4rem 3rem;
+    background: #fff;
+    border-top: 4px solid var(--accent);
+    border-radius: 2px;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 8px 28px rgba(0, 0, 0, .06);
+    overflow-wrap: anywhere;
+}
+
+a {
+    color: var(--accent-text);
+    text-underline-offset: .15em;
+}
+
+:focus-visible {
+    outline: 3px solid var(--accent-text);
+    outline-offset: 2px;
+}
+
+/* Header, as on the PDF: who it is from on the left, what it is on the right. */
+.header {
+    display: flex;
+    justify-content: space-between;
+    gap: 2rem;
+}
+
+.header > div {
+    flex: 0 1 auto;
+    min-width: 0;
+}
+
+.logo {
+    display: block;
+    max-width: 12rem;
+    max-height: 4rem;
+    margin-bottom: .875rem;
+}
+
+.business-name {
+    font-size: 1.125rem;
+    font-weight: 600;
+    letter-spacing: -.01em;
+}
+
+.business-details {
+    margin-top: .25rem;
+    font-size: .8125rem;
+    color: var(--ink-light);
+}
+
+.business-details span {
+    display: block;
+}
+
+.document {
+    text-align: right;
+}
+
+.document-type {
+    display: block;
+    font-size: .8125rem;
+    font-weight: 600;
+    letter-spacing: .15em;
+    text-transform: uppercase;
+    color: var(--accent-text);
+}
+
+.document-number {
+    display: block;
+    font-size: 1.5rem;
+    font-weight: 700;
+    line-height: 1.25;
+    letter-spacing: -.02em;
+}
+
+.notice {
+    margin-top: 2rem;
+    padding: .875rem 1.125rem;
+    font-weight: 500;
+    background: var(--subtle);
+    border: 1px solid var(--rule-strong);
+    border-radius: 6px;
+}
+
+/* What it comes to and what to do about it, before the detail. */
+.summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1.25rem 2rem;
+    margin-top: 2.25rem;
+    padding: 1.5rem 0;
+    border-top: 1px solid var(--rule);
+    border-bottom: 1px solid var(--rule);
+}
+
+.label {
+    font-size: .6875rem;
+    font-weight: 600;
+    letter-spacing: .12em;
+    text-transform: uppercase;
+    color: var(--ink-muted);
+}
+
+.amount {
+    font-size: 2.5rem;
+    font-weight: 700;
+    line-height: 1.15;
+    letter-spacing: -.03em;
+    font-variant-numeric: tabular-nums;
+}
+
+.status {
+    margin-top: .25rem;
+    font-size: .9375rem;
+    color: var(--ink-medium);
+}
+
+.status.good {
+    font-weight: 600;
+    color: #15803d;
+}
+
+.status.late {
+    font-weight: 600;
+    color: #c02626;
+}
+
+.muted .amount {
+    color: var(--ink-light);
+}
+
+.actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .75rem;
+}
+
+.button {
+    display: inline-block;
+    padding: .75rem 1.375rem;
+    font: inherit;
+    font-size: .9375rem;
+    font-weight: 600;
+    line-height: 1.25;
+    text-align: center;
+    text-decoration: none;
+    color: var(--ink);
+    background: #fff;
+    border: 1px solid var(--rule-strong);
+    border-radius: 6px;
+    cursor: pointer;
+}
+
+.button:hover {
+    border-color: var(--ink-muted);
+}
+
+.button.primary {
+    color: #fff;
+    background: var(--accent-text);
+    border-color: var(--accent-text);
+}
+
+.button.primary:hover {
+    filter: brightness(.9);
+}
+
+.parties {
+    display: flex;
+    justify-content: space-between;
+    gap: 2rem;
+    margin: 1.75rem 0 2.25rem;
+}
+
+.client-name {
+    margin-top: .25rem;
+    font-weight: 600;
+}
+
+.client-details {
+    font-size: .875rem;
+    color: var(--ink-light);
+    white-space: pre-line;
+}
+
+.dates {
+    display: grid;
+    grid-template-columns: auto auto;
+    align-content: start;
+    gap: .25rem 1.25rem;
+    font-size: .875rem;
+}
+
+.dates dt {
+    color: var(--ink-muted);
+}
+
+.dates dd {
+    font-weight: 500;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+table {
+    width: 100%;
+    border-collapse: collapse;
+}
+
+.items th {
+    padding: .625rem .625rem;
+    font-size: .6875rem;
+    font-weight: 600;
+    letter-spacing: .1em;
+    text-align: left;
+    text-transform: uppercase;
+    color: var(--ink-muted);
+    border-bottom: 2px solid var(--rule-strong);
+}
+
+.items td {
+    padding: .75rem .625rem;
+    vertical-align: baseline;
+    border-bottom: 1px solid var(--rule);
+}
+
+.items tbody tr:last-child td {
+    border-bottom: 2px solid var(--rule-strong);
+}
+
+.items :is(th, td):first-child {
+    padding-left: 0;
+    white-space: pre-line;
+}
+
+.items :is(th, td):last-child {
+    padding-right: 0;
+}
+
+.items .number {
+    text-align: right;
+    white-space: nowrap;
+    overflow-wrap: normal;
+    font-variant-numeric: tabular-nums;
+}
+
+.items td.detail {
+    font-size: .875rem;
+    color: var(--ink-medium);
+}
+
+.items .number.line-total {
+    font-weight: 600;
+}
+
+/* Quantity and rate under the description, for screens too narrow for their columns. */
+.items .breakdown {
+    display: none;
+    margin-top: .125rem;
+    font-size: .8125rem;
+    color: var(--ink-light);
+    font-variant-numeric: tabular-nums;
+}
+
+.totals {
+    width: min(100%, 22rem);
+    margin: 1rem 0 2.5rem auto;
+}
+
+.totals th {
+    padding: .3125rem 1rem .3125rem 0;
+    font-size: .9375rem;
+    font-weight: 400;
+    text-align: left;
+    color: var(--ink-light);
+}
+
+.totals td {
+    text-align: right;
+    white-space: nowrap;
+    overflow-wrap: normal;
+    font-variant-numeric: tabular-nums;
+}
+
+.totals tr:has(+ .headline) :is(th, td) {
+    padding-bottom: .75rem;
+}
+
+.totals .headline :is(th, td) {
+    padding-top: .75rem;
+    vertical-align: baseline;
+    color: var(--accent-text);
+    border-top: 2px solid var(--accent);
+}
+
+.totals .headline th {
+    font-size: 1rem;
+    font-weight: 600;
+}
+
+.totals .headline td {
+    font-size: 1.5rem;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: -.02em;
+}
+
+.totals .headline.void :is(th, td) {
+    color: var(--ink-light);
+    border-top-color: var(--rule-strong);
+}
+
+.block {
+    margin-top: 1.75rem;
+}
+
+.block h2 {
+    margin-bottom: .375rem;
+    font-size: .75rem;
+    font-weight: 600;
+    letter-spacing: .1em;
+    text-transform: uppercase;
+    color: var(--ink-muted);
+}
+
+.block p {
+    max-width: 42rem;
+    font-size: .9375rem;
+    color: var(--ink-medium);
+    white-space: pre-line;
+}
+
+.block.payment {
+    padding: 1.125rem 1.375rem;
+    background: var(--subtle);
+    border-left: 3px solid var(--accent);
+    border-radius: 6px;
+}
+
+.block.payment h2 {
+    color: var(--accent-text);
+}
+
+.block.payment p {
+    font-family: 'SF Mono', Monaco, Consolas, 'DejaVu Sans Mono', monospace;
+    font-size: .875rem;
+    line-height: 1.7;
+}
+
+.respond {
+    margin-top: 2.5rem;
+    padding: 1.75rem;
+    border: 1px solid var(--rule-strong);
+    border-top: 3px solid var(--accent);
+    border-radius: 6px;
+    scroll-margin-top: 1rem;
+}
+
+.respond h2 {
+    font-size: 1.25rem;
+    font-weight: 600;
+    letter-spacing: -.01em;
+}
+
+.respond p {
+    margin: .25rem 0 1.25rem;
+    font-size: .9375rem;
+    color: var(--ink-medium);
+}
+
+.respond label {
+    display: block;
+    margin-bottom: .375rem;
+    font-size: .875rem;
+    font-weight: 600;
+}
+
+.respond :is(input[type="text"], textarea) {
+    display: block;
+    width: 100%;
+    max-width: 26rem;
+    margin-bottom: 1rem;
+    padding: .6875rem .875rem;
+    /* 16px: anything smaller makes iPhones zoom in on the field. */
+    font: inherit;
+    font-size: 1rem;
+    color: inherit;
+    background: #fff;
+    border: 1px solid #8c8c8c;
+    border-radius: 6px;
+}
+
+.respond [aria-invalid] {
+    border-color: #c02626;
+}
+
+.respond details {
+    margin-top: 1.5rem;
+    padding-top: 1.25rem;
+    border-top: 1px solid var(--rule);
+}
+
+.respond summary {
+    width: fit-content;
+    font-size: .9375rem;
+    font-weight: 500;
+    color: var(--ink-medium);
+    cursor: pointer;
+}
+
+.respond details form {
+    margin-top: 1rem;
+}
+
+.footer {
+    margin-top: 3rem;
+    padding-top: 1.25rem;
+    font-size: .875rem;
+    text-align: center;
+    color: var(--ink-light);
+    border-top: 1px solid var(--rule);
+}
+
+.sheet.message {
+    max-width: 30rem;
+    margin-top: 12vh;
+    padding: 2.5rem;
+}
+
+.message h1 {
+    margin-bottom: .5rem;
+    font-size: 1.375rem;
+    font-weight: 600;
+    letter-spacing: -.01em;
+}
+
+.message p {
+    color: var(--ink-medium);
+}
+
+/* "screen": a printed page is narrow too, and should keep the full table. */
+@media screen and (max-width: 44rem) {
+    html {
+        background: #fff;
+    }
+
+    body {
+        padding: 0;
+    }
+
+    .sheet {
+        padding: 1.75rem 1.25rem 2.5rem;
+        border-radius: 0;
+        box-shadow: none;
+    }
+
+    .header {
+        flex-direction: column;
+        gap: 1.25rem;
+    }
+
+    .document {
+        text-align: left;
+    }
+
+    .logo {
+        max-width: 10rem;
+        max-height: 3.25rem;
+    }
+
+    .summary {
+        flex-direction: column;
+        align-items: stretch;
+        margin-top: 1.5rem;
+    }
+
+    .amount {
+        font-size: 2.25rem;
+    }
+
+    .actions {
+        flex-direction: column;
+    }
+
+    .button {
+        width: 100%;
+        padding: .875rem 1rem;
+        font-size: 1rem;
+    }
+
+    .parties {
+        flex-direction: column;
+        gap: 1.25rem;
+        margin-bottom: 1.5rem;
+    }
+
+    .dates {
+        justify-content: start;
+    }
+
+    .dates dd {
+        text-align: left;
+    }
+
+    .items .detail {
+        display: none;
+    }
+
+    .items .breakdown {
+        display: block;
+    }
+
+    .totals {
+        width: 100%;
+    }
+
+    .respond {
+        padding: 1.25rem;
+    }
+
+    .respond :is(input[type="text"], textarea) {
+        max-width: none;
+    }
+
+    .sheet.message {
+        margin-top: 0;
+        padding: 3rem 1.5rem;
+    }
+}
+
+@page {
+    margin: .6in;
+}
+
+@media print {
+    html {
+        font-size: 75%;
+        background: #fff;
+    }
+
+    body {
+        padding: 0;
+    }
+
+    .sheet {
+        max-width: none;
+        padding: 0;
+        border: 0;
+        box-shadow: none;
+    }
+
+    .actions, .notice, .respond {
+        display: none;
+    }
+
+    .summary {
+        margin-top: 1.5rem;
+        padding: 1rem 0;
+    }
+
+    .parties {
+        margin: 1.25rem 0;
+    }
+
+    .totals {
+        margin-bottom: 1.5rem;
+    }
+
+    .footer {
+        margin-top: 1.5rem;
+    }
+
+    .items tr, .totals, .block.payment {
+        break-inside: avoid;
+    }
+
+    .block h2 {
+        break-after: avoid;
+    }
+
+    .block.payment {
+        print-color-adjust: exact;
+        -webkit-print-color-adjust: exact;
+    }
+}
+</style>
+</head>
+<body>
+{% if message %}
+<main class="sheet message">
+    <h1>{{ message_title }}</h1>
+    <p>{{ message }}</p>
+</main>
+{% else %}
+<main class="sheet">
+    <header class="header">
+        <div>
+            {% if logo_data_uri %}
+            <img class="logo" src="{{ logo_data_uri }}" alt="">
+            {% endif %}
+            <div class="business-name">{{ sender }}</div>
+            <div class="business-details">
+                {% if business.address_line1 %}
+                <span>{{ business.address_line1 }}{% if business.address_line2 %}, {{ business.address_line2 }}{% endif %}</span>
+                {% endif %}
+                {% set region = [business.city, business.state]|select|join(', ') %}
+                {% if region or business.postal_code %}
+                <span>{{ [region, business.postal_code]|select|join(' ') }}</span>
+                {% endif %}
+                {% if business.country %}
+                <span>{{ business.country }}</span>
+                {% endif %}
+                {% if business.ein %}
+                <span>Tax ID: {{ business.ein }}</span>
+                {% endif %}
+            </div>
+        </div>
+        <h1 class="document">
+            <span class="document-type">{{ kind }}</span>
+            <span class="document-number">{{ invoice.invoice_number }}</span>
+        </h1>
+    </header>
+
+    {% if notice %}
+    <p class="notice" role="status">{{ notice }}</p>
+    {% endif %}
+
+    <section class="summary{{ ' muted' if is_cancelled }}" aria-label="Summary">
+        <div>
+            {% set owed = not is_quote and not is_cancelled and amount_due > 0 %}
+            <div class="label">{{ 'Quote total' if is_quote else 'Amount due' if owed else 'Total' }}</div>
+            <div class="amount">{{ money(amount_due if owed else invoice.total) }}</div>
+            {% if owed and amount_paid > 0 %}
+            <div class="status">{{ money(amount_paid) }} of {{ money(invoice.total) }} paid</div>
+            {% endif %}
+            {% if status %}
+            <div class="status {{ tone }}">{{ status }}</div>
+            {% endif %}
+        </div>
+        <div class="actions">
+            {% if can_pay %}
+            <a class="button primary" href="{{ path }}/checkout" rel="nofollow">Pay {{ money(amount_due) }}</a>
+            {% elif can_respond %}
+            <a class="button primary" href="#respond">Accept or decline</a>
+            {% endif %}
+            <a class="button" href="{{ path }}/pdf" rel="nofollow">Download PDF</a>
+        </div>
+    </section>
+
+    <div class="parties">
+        <div>
+            {% if invoice.client_business or invoice.client_name or invoice.client_address or invoice.client_email %}
+            <div class="label">{{ 'Quote for' if is_quote else 'Bill to' }}</div>
+            {% endif %}
+            {% if invoice.client_business or invoice.client_name %}
+            <div class="client-name">{{ invoice.client_business or invoice.client_name }}</div>
+            {% endif %}
+            <div class="client-details">
+                {%- if invoice.client_business and invoice.client_name %}{{ invoice.client_name }}
+{% endif %}
+                {%- if invoice.client_address %}{{ invoice.client_address }}
+{% endif %}
+                {%- if invoice.client_email %}{{ invoice.client_email }}{% endif -%}
+            </div>
+        </div>
+        <dl class="dates">
+            <dt>{{ 'Quote date' if is_quote else 'Issue date' }}</dt>
+            <dd>{{ long_date(invoice.issue_date) }}</dd>
+            {% if invoice.due_date %}
+            <dt>{{ 'Valid until' if is_quote else 'Due date' }}</dt>
+            <dd>{{ long_date(invoice.due_date) }}</dd>
+            {% endif %}
+            {% if invoice.client_reference %}
+            <dt>Reference</dt>
+            <dd>{{ invoice.client_reference }}</dd>
+            {% endif %}
+        </dl>
+    </div>
+
+    <table class="items">
+        <thead>
+            <tr>
+                <th scope="col">Description</th>
+                <th scope="col" class="number detail">{{ 'Hours' if all_hours else 'Qty' }}</th>
+                <th scope="col" class="number detail">Rate</th>
+                <th scope="col" class="number">Amount</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for item in items %}
+            <tr>
+                <td>{{ item.description }}<div class="breakdown">{{ item.quantity|format_quantity }}{{ ' hours' if item.unit_type == 'hours' }} &times; {{ money(item.unit_price) }}</div></td>
+                <td class="number detail">{{ item.quantity|format_quantity }}{% if mixed_units and item.unit_type == 'hours' %} {{ 'hr' if item.quantity == 1 else 'hrs' }}{% endif %}</td>
+                <td class="number detail">{{ money(item.unit_price) }}</td>
+                <td class="number line-total">{{ money(item.total) }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+
+    <table class="totals">
+        <tbody>
+            {% if invoice.tax_enabled and invoice.tax_amount and invoice.tax_amount > 0 %}
+            <tr><th scope="row">Subtotal</th><td>{{ money(invoice.subtotal) }}</td></tr>
+            <tr><th scope="row">{{ invoice.tax_name }} ({{ invoice.tax_rate|format_quantity }}%)</th><td>{{ money(invoice.tax_amount) }}</td></tr>
+            {% endif %}
+            {% if is_quote or is_cancelled %}
+            <tr class="headline{{ ' void' if is_cancelled }}"><th scope="row">{{ 'Quote total' if is_quote else 'Total' }}</th><td>{{ money(invoice.total) }}</td></tr>
+            {% elif amount_paid > 0 %}
+            <tr><th scope="row">Total</th><td>{{ money(invoice.total) }}</td></tr>
+            <tr><th scope="row">Paid</th><td>&minus;{{ money(amount_paid) }}</td></tr>
+            <tr class="headline"><th scope="row">Balance due</th><td>{{ money(amount_due) }}</td></tr>
+            {% else %}
+            <tr class="headline"><th scope="row">Total due</th><td>{{ money(invoice.total) }}</td></tr>
+            {% endif %}
+        </tbody>
+    </table>
+
+    {% if payment_instructions %}
+    <section class="block payment">
+        <h2>Payment details</h2>
+        <p>{{ payment_instructions }}</p>
+    </section>
+    {% endif %}
+    {% if notes %}
+    <section class="block">
+        <h2>Notes</h2>
+        <p>{{ notes }}</p>
+    </section>
+    {% endif %}
+
+    {% if can_respond %}
+    <section class="respond" id="respond" aria-labelledby="respond-title">
+        <h2 id="respond-title">Accept this quote</h2>
+        <p>{{ sender }} keeps a record of your name, the date and the total of {{ money(invoice.total) }}.</p>
+        <form method="post" action="{{ path }}/accept">
+            <input type="hidden" name="terms" value="{{ terms }}">
+            <label for="name">Your full name</label>
+            <input type="text" id="name" name="name" required maxlength="255" autocomplete="name"{% if name_missing %} aria-invalid="true"{% endif %}>
+            <button class="button primary">Accept quote</button>
+        </form>
+        <details>
+            <summary>Decline instead</summary>
+            <form method="post" action="{{ path }}/decline">
+                <input type="hidden" name="terms" value="{{ terms }}">
+                <label for="reason">Reason (optional)</label>
+                <textarea id="reason" name="reason" rows="3" maxlength="1000"></textarea>
+                <button class="button">Decline quote</button>
+            </form>
+        </details>
+    </section>
+    {% endif %}
+
+    {% if business.email or business.phone %}
+    <footer class="footer">
+        Questions about this {{ kind }}?
+        {% if business.email %}<a href="mailto:{{ business.email }}">{{ business.email }}</a>{% endif %}
+        {%- if business.email and business.phone %} &middot; {% endif %}
+        {%- if business.phone %}<a href="tel:{{ business.phone }}">{{ business.phone }}</a>{% endif %}
+    </footer>
+    {% endif %}
+</main>
+{% endif %}
+</body>
+</html>

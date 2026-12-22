@@ -1,85 +1,35 @@
 <script lang="ts">
-  import Icon from '#lib/components/Icons.svelte';
-  import { reportSummaryCards } from '#lib/reports/format.js';
+  import StatCard from '#lib/components/StatCard.svelte';
+  import { formatCurrency, otherCurrencyLines } from '#lib/stores.js';
+  import { receivedAmount } from '#lib/reports/format.js';
 
-  let { totals = {} } = $props();
+  interface Props {
+    /** GET /api/analytics/revenue */
+    revenueData?: any;
+    year: number;
+  }
+
+  let { revenueData = null, year }: Props = $props();
+
+  // Outstanding and overdue are balances as of today, whatever year is shown.
+  let cards = $derived([
+    { label: `Invoiced ${year}`, icon: 'invoice', tone: 'info' as const, pick: (totals) => totals.invoiced },
+    { label: `Received ${year}`, icon: 'check', tone: 'success' as const, pick: receivedAmount },
+    { label: 'Outstanding', icon: 'clock', tone: 'warning' as const, pick: (totals) => totals.outstanding },
+    { label: 'Overdue', icon: 'warning', tone: 'danger' as const, pick: (totals) => totals.overdue }
+  ]);
+
+  let currency = $derived(revenueData?.currency || 'USD');
 </script>
 
-<div class="summary-grid">
-  {#each reportSummaryCards as card}
-    <div class="summary-card">
-      <div class="summary-icon {card.tone}">
-        <Icon name={card.icon} size="md" />
-      </div>
-      <div class="summary-content">
-        <span class="summary-label">{card.label}</span>
-        <span class="summary-value">{totals?.[`${card.key}_formatted`] || '$0'}</span>
-      </div>
-    </div>
+<div class="stat-grid">
+  {#each cards as card (card.label)}
+    <StatCard
+      label={card.label}
+      icon={card.icon}
+      tone={card.tone}
+      value={formatCurrency(card.pick(revenueData?.totals || {}), currency)}
+      extra={otherCurrencyLines(revenueData?.by_currency, currency, card.pick)}
+    />
   {/each}
 </div>
-
-<style>
-  .summary-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-    gap: var(--space-4);
-    margin-bottom: var(--space-6);
-  }
-
-  .summary-card {
-    display: flex;
-    align-items: center;
-    gap: var(--space-4);
-    padding: var(--space-5);
-    background: var(--color-bg-elevated);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-lg);
-  }
-
-  .summary-icon {
-    width: 48px;
-    height: 48px;
-    border-radius: var(--radius-md);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-  }
-
-  .summary-icon.invoiced {
-    background: var(--color-primary-light);
-    color: var(--color-primary);
-  }
-
-  .summary-icon.paid {
-    background: var(--color-success-light);
-    color: var(--color-success);
-  }
-
-  .summary-icon.outstanding {
-    background: var(--color-warning-light);
-    color: var(--color-warning);
-  }
-
-  .summary-icon.overdue {
-    background: var(--color-danger-light);
-    color: var(--color-danger);
-  }
-
-  .summary-content {
-    display: flex;
-    flex-direction: column;
-  }
-
-  .summary-label {
-    font-size: 0.8125rem;
-    color: var(--color-text-secondary);
-  }
-
-  .summary-value {
-    font-size: 1.375rem;
-    font-weight: 700;
-    color: var(--color-text);
-  }
-</style>

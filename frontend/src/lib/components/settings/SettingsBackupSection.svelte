@@ -5,6 +5,7 @@
   import ConfirmModal from '#lib/components/ConfirmModal.svelte';
   import { backupsApi, exportApi } from '#lib/api.js';
   import { toast } from '#lib/stores.js';
+  import { describeLastBackup } from '#lib/settings/forms.js';
 
   interface Props {
     open?: boolean;
@@ -38,6 +39,8 @@
 
   let backups = $state<any[]>([]);
   let loadingBackups = $state(false);
+  let backupsLoaded = $state(false);
+  let backupsError = $state('');
   let creatingBackup = $state(false);
   // Restore and delete state lives above CollapsibleSection: collapsing the
   // section unmounts its children mid-request otherwise.
@@ -47,14 +50,28 @@
   let deletingBackup = $state(false);
   let restoredMessage = $state('');
 
+  const lastBackup = $derived(describeLastBackup(backups, backupEnabled));
+  const subtitle = $derived(
+    backupsError
+      ? 'Could not check the last backup'
+      : backupsLoaded
+        ? lastBackup.label
+        : 'Manage your data backups'
+  );
+  const needsAttention = $derived(!!backupsError || (backupsLoaded && lastBackup.stale));
+
   // Fetching lives here rather than in the list child: CollapsibleSection only
   // renders its children while expanded, so the child may not exist yet.
   export async function reloadBackups() {
     loadingBackups = true;
     try {
       backups = await backupsApi.list(backupS3Enabled);
+      backupsLoaded = true;
+      backupsError = '';
     } catch (error) {
+      // Not "no backups yet": the user would read that as data loss.
       backups = [];
+      backupsError = error.message || 'Failed to load backups';
     } finally {
       loadingBackups = false;
     }
@@ -104,7 +121,16 @@
   }
 </script>
 
-<CollapsibleSection title="Backup & Restore" subtitle="Manage your data backups" icon="download" bind:open={open}>
+<CollapsibleSection title="Backup & Restore" {subtitle} subtitleWarning={needsAttention} icon="download" bind:open={open}>
+  {#if backupsLoaded && lastBackup.stale}
+    <p class="stale-warning" role="status">
+      <Icon name="warning" size="sm" />
+      <span>
+        {lastBackup.label}. Automatic backups are on but have not run in the last day. Create one now, and
+        check that the app is running overnight.
+      </span>
+    </p>
+  {/if}
   <div class="section-header-actions">
     <button
       type="button"
@@ -247,6 +273,7 @@
   <SettingsBackupList
     {backups}
     loading={loadingBackups}
+    error={backupsError}
     {restoringBackup}
     onrestore={(backup) => (restoreTarget = backup)}
     ondelete={(backup) => (deleteTarget = backup)}
@@ -257,7 +284,7 @@
   show={!!restoreTarget}
   title="Restore Backup"
   message={restoreTarget
-    ? `This will overwrite your current database with ${restoreTarget.filename}. A pre-restore backup will be created automatically. The application will need to be restarted after restore.`
+    ? `This will overwrite your current database with ${restoreTarget.filename}. A pre-restore backup will be created automatically. You will need to sign in again afterwards.`
     : 'Restore this backup?'}
   confirmText={restoringBackup ? 'Restoring...' : 'Restore Backup'}
   cancelText="Cancel"
@@ -298,6 +325,18 @@
     display: flex;
     justify-content: flex-end;
     margin-bottom: var(--space-4);
+  }
+
+  .stale-warning {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-2);
+    margin: var(--space-3) 0 var(--space-4);
+    padding: var(--space-3);
+    background: var(--color-danger-light);
+    color: var(--color-text);
+    border-radius: var(--radius-md);
+    font-size: 0.875rem;
   }
 
   .checkbox-label {

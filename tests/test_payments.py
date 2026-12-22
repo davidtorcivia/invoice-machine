@@ -1,6 +1,6 @@
 """Tests for payment tracking, partial payments and A/R aging."""
 
-from datetime import timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -559,3 +559,20 @@ class TestAuditRegressionsSeptember2026:
             await PaymentService.record_payment(
                 db_session, second.id, amount="10.00", idempotency_key="shared-key-1"
             )
+
+    @pytest.mark.asyncio
+    async def test_payment_without_a_date_uses_the_business_date(
+        self, db_session, business_profile, client_record, monkeypatch
+    ):
+        """A new year's eve payment entered in New York is not next year's income."""
+        invoice = await _invoice(db_session, client_record)
+        business_profile.business_timezone = "America/New_York"
+        await db_session.commit()
+        monkeypatch.setattr(
+            "invoice_machine.service.reminders.utc_now",
+            lambda: datetime(2026, 1, 1, 2, 0, tzinfo=UTC),
+        )
+
+        payment = await PaymentService.record_payment(db_session, invoice.id, amount="10.00")
+
+        assert payment.payment_date == date(2025, 12, 31)

@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import raiseload
 
 from invoice_machine.database import Client, Invoice, InvoiceItem, Payment
-from invoice_machine.service.common import format_quantity, quantize_money
+from invoice_machine.service.common import OWED_STATUSES, format_quantity, quantize_money
 
 # Excel only auto-detects UTF-8 in a CSV when it starts with a BOM; without it,
 # non-ASCII client names arrive mojibaked.
@@ -113,6 +113,9 @@ async def _export_invoices(
     # yield_per streams rows instead of materializing the whole result set.
     result = await session.stream(query.execution_options(yield_per=200))
     async for invoice in result.scalars():
+        # Quotes, drafts and cancelled invoices are not receivables; the column has to
+        # add up to what the aging report says is owed.
+        owed = invoice.document_type == "invoice" and invoice.status in OWED_STATUSES
         yield _csv_line(
             [
                 invoice.invoice_number,
@@ -131,7 +134,7 @@ async def _export_invoices(
                 quantize_money(invoice.tax_amount or 0),
                 quantize_money(invoice.total or 0),
                 quantize_money(invoice.amount_paid or 0),
-                invoice.amount_due,
+                invoice.amount_due if owed else quantize_money(0),
                 _date_str(invoice.paid_at),
                 invoice.exchange_rate,
                 invoice.base_currency_code,

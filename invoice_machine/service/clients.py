@@ -6,8 +6,13 @@ from sqlalchemy import and_, asc, case, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from invoice_machine.database import BusinessProfile, Client, Invoice, RecurringSchedule
+from invoice_machine.email import sanitize_recipients
 from invoice_machine.service.common import (
     BILLED_STATUSES,
+    OWED_STATUSES,
+    amount_due_expr,
+    normalize_currency_code,
+    normalize_tax_rate,
     quantize_money,
     validate_document_fields,
 )
@@ -29,9 +34,23 @@ def _client_stats_query(client_id: int | None):
                 func.sum(case((Invoice.status.in_(BILLED_STATUSES), Invoice.total), else_=0)),
                 0,
             ).label("total_invoiced"),
+            # Money received, partial payments included, not the total of settled invoices.
             func.coalesce(
-                func.sum(case((Invoice.status == "paid", Invoice.total), else_=0)), 0
+                func.sum(
+                    case(
+                        (
+                            Invoice.status.in_(BILLED_STATUSES),
+                            func.coalesce(Invoice.amount_paid, 0),
+                        ),
+                        else_=0,
+                    )
+                ),
+                0,
             ).label("total_paid"),
+            func.coalesce(
+                func.sum(case((Invoice.status.in_(OWED_STATUSES), amount_due_expr()), else_=0)),
+                0,
+            ).label("total_outstanding"),
             func.count(Invoice.id).label("invoice_count"),
             func.coalesce(
                 func.sum(case((Invoice.status.in_(BILLED_STATUSES), 1), else_=0)), 0
@@ -73,12 +92,15 @@ def _set_headline_currency(entry: dict, default_cur: str) -> None:
     else:
         dominant = default_cur
     entry["currency"] = dominant
-    entry["total_invoiced"] = (
-        Decimal(by_currency[dominant]["invoiced"]) if dominant in by_currency else Decimal("0.00")
-    )
-    entry["total_paid"] = (
-        Decimal(by_currency[dominant]["paid"]) if dominant in by_currency else Decimal("0.00")
-    )
+    totals = by_currency.get(dominant, {})
+    for name in ("invoiced", "paid", "outstanding"):
+        entry[f"total_{name}"] = Decimal(totals.get(name, "0.00"))
+
+
+def _validate_email(value: str | None) -> None:
+    """Refuse an address no invoice could be sent to, while someone is there to fix it."""
+    if value and value.strip():
+        sanitize_recipients(value)
 
 
 class ClientService:
@@ -93,8 +115,9 @@ class ClientService:
         """Get aggregated invoice statistics for clients in a single query.
 
         Money is grouped per currency (never summed across currencies). Each
-        client's headline ``total_invoiced``/``total_paid`` are reported in the
-        client's dominant currency, with a full ``by_currency`` breakdown.
+        client's headline ``total_invoiced``/``total_paid``/``total_outstanding``
+        are reported in the client's dominant currency, with a full
+        ``by_currency`` breakdown.
         """
         profile = await BusinessProfile.get(session)
         default_cur = (profile.default_currency_code if profile else None) or "USD"
@@ -134,6 +157,7 @@ class ClientService:
                 entry["by_currency"][row.currency] = {
                     "invoiced": str(invoiced),
                     "paid": str(paid),
+                    "outstanding": str(quantize_money(row.total_outstanding)),
                     "invoice_count": row.invoice_count or 0,
                     "billed_invoice_count": row.billed_invoice_count or 0,
                     "paid_invoice_count": row.paid_invoice_count or 0,
@@ -251,10 +275,25 @@ class ClientService:
     _NULLABLE_FIELDS = _WRITABLE_FIELDS - {"payment_terms_days"}
 
     @staticmethod
+    def _normalize_fields(fields: dict) -> dict:
+        """Validate and normalize the fields that every invoice for the client inherits."""
+        validate_document_fields(fields.get("payment_terms_days"), fields.get("tax_rate"))
+        normalized = dict(fields)
+        if "tax_rate" in normalized:
+            normalized["tax_rate"] = normalize_tax_rate(normalized["tax_rate"])
+        if "preferred_currency" in normalized:
+            normalized["preferred_currency"] = normalize_currency_code(
+                normalized["preferred_currency"]
+            )
+        return normalized
+
+    @staticmethod
     async def create_client(session: AsyncSession, **kwargs) -> Client:
         """Create a new client."""
-        fields = {k: v for k, v in kwargs.items() if k in ClientService._WRITABLE_FIELDS}
-        validate_document_fields(fields.get("payment_terms_days"), fields.get("tax_rate"))
+        fields = ClientService._normalize_fields(
+            {k: v for k, v in kwargs.items() if k in ClientService._WRITABLE_FIELDS}
+        )
+        _validate_email(fields.get("email"))
         client = Client(**fields)
         session.add(client)
         await session.commit()
@@ -272,8 +311,10 @@ class ClientService:
         if not client:
             return None
 
-        validate_document_fields(kwargs.get("payment_terms_days"), kwargs.get("tax_rate"))
-        for key, value in kwargs.items():
+        # Only a changed address: a client already holding an unusual one must stay editable.
+        if kwargs.get("email") != client.email:
+            _validate_email(kwargs.get("email"))
+        for key, value in ClientService._normalize_fields(kwargs).items():
             if key not in ClientService._WRITABLE_FIELDS:
                 continue
             if value is None and key not in ClientService._NULLABLE_FIELDS:

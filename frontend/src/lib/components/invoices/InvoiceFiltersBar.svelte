@@ -91,19 +91,19 @@
         <input
           id="from-date-filter"
           type="date"
-          class="input input-sm"
+          class="input"
           bind:value={filterFromDate}
           onchange={() => ondatechange?.()}
-          placeholder="From"
+          aria-label="From date"
         />
         <span class="date-range-separator">to</span>
         <input
           id="to-date-filter"
           type="date"
-          class="input input-sm"
+          class="input"
           bind:value={filterToDate}
           onchange={() => ondatechange?.()}
-          placeholder="To"
+          aria-label="To date"
         />
       </div>
     </fieldset>
@@ -132,7 +132,7 @@
     flex-direction: column;
     gap: var(--space-3);
     margin-bottom: var(--space-6);
-    padding: var(--space-5);
+    padding: var(--space-4) var(--space-5);
     background: var(--color-bg-elevated);
     border: 1px solid var(--color-border);
     border-radius: var(--radius-lg);
@@ -142,31 +142,37 @@
     display: flex;
     flex-wrap: wrap;
     align-items: flex-end;
-    gap: var(--space-4);
+    gap: var(--space-3);
   }
 
   .filter-group {
     display: flex;
+    flex: 1 1 130px;
     flex-direction: column;
-    gap: var(--space-2);
-    min-width: 140px;
+    gap: var(--space-1);
+    min-width: 0;
   }
 
   .filter-label {
-    font-size: 0.8125rem;
+    font-size: var(--text-sm);
     font-weight: 500;
     color: var(--color-text-secondary);
   }
 
+  .filter-group .select {
+    text-overflow: ellipsis;
+  }
+
   .date-range-group {
+    flex: 2 1 300px;
     border: 0;
     padding: 0;
     margin: 0;
-    min-width: auto;
   }
 
   .date-range-group legend {
     padding: 0;
+    margin-bottom: var(--space-1);
   }
 
   .date-range-inputs {
@@ -176,12 +182,13 @@
   }
 
   .date-range-inputs .input {
-    width: 155px;
+    flex: 1 1 0;
+    min-width: 0;
   }
 
   .date-range-separator {
     color: var(--color-text-tertiary);
-    font-size: 0.8125rem;
+    font-size: var(--text-sm);
   }
 
   .sort-dropdown-mobile {
@@ -190,12 +197,19 @@
 
   .clear-filters {
     align-self: flex-start;
-    color: var(--color-text-secondary);
   }
 
-  @media (max-width: 768px) {
+  /* Matches the width where the sortable table gives way to cards. */
+  @media (max-width: 1180px) {
     .sort-dropdown-mobile {
       display: flex;
+    }
+  }
+
+  @media (max-width: 480px) {
+    .filters-bar {
+      padding: var(--space-4);
+      margin-bottom: var(--space-4);
     }
   }
 </style>

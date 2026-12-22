@@ -18,6 +18,7 @@ from invoice_machine.presenters import (
     serialize_invoice,
 )
 from invoice_machine.service.clients import ClientService
+from invoice_machine.service.reminders import business_today
 
 from .context import get_session, mcp
 
@@ -48,7 +49,8 @@ async def invoice_resource(invoice_number: str) -> str:
         if invoice is None or invoice.deleted_at is not None:
             raise ValueError(f"No invoice numbered {invoice_number}")
 
-        return _dump(serialize_invoice(invoice, include_items=True, json_ready=True))
+        today = await business_today(session)
+        return _dump(serialize_invoice(invoice, today=today, include_items=True, json_ready=True))
 
 
 @mcp.resource(
@@ -109,10 +111,12 @@ async def outstanding_invoices_resource() -> str:
             )
         ).scalars()
 
+        today = await business_today(session)
         return _dump(
             [
                 serialize_invoice(
                     invoice,
+                    today=today,
                     include_items=False,
                     include_formatted_total=True,
                     json_ready=True,

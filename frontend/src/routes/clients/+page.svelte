@@ -1,6 +1,6 @@
 <script>
-  import { onMount } from 'svelte';
-  import { goto } from '$app/navigation';
+  import { onDestroy, onMount } from 'svelte';
+  import { afterNavigate, goto } from '$app/navigation';
   import { page } from '$app/state';
   import { clientsApi } from '#lib/api.js';
   import { clientSortOptions } from '#lib/clients/config.js';
@@ -8,6 +8,7 @@
   import Header from '#lib/components/Header.svelte';
   import Icon from '#lib/components/Icons.svelte';
   import ConfirmModal from '#lib/components/ConfirmModal.svelte';
+  import LoadError from '#lib/components/LoadError.svelte';
   import ClientListCard from '#lib/components/clients/ClientListCard.svelte';
   import ClientsToolbar from '#lib/components/clients/ClientsToolbar.svelte';
   import Pagination from '#lib/components/Pagination.svelte';
@@ -16,6 +17,10 @@
 
   let clients = $state([]);
   let loading = $state(true);
+  let loadError = $state(false);
+  let loadSeq = 0;
+  /** Query string of the clients on screen; null until a load succeeds. */
+  let loadedQuery = /** @type {string|null} */ (null);
   let searchQuery = $state('');
   let sortBy = $state('created_at');
   let sortDir = $state('desc');
@@ -35,6 +40,20 @@
     await loadClients();
   });
 
+  // Leaving the page abandons its load, whose syncUrl() would otherwise
+  // navigate the next page.
+  onDestroy(() => loadSeq++);
+
+  // The sidebar link and back/forward change the URL without remounting the page.
+  afterNavigate(({ type, to }) => {
+    // onMount handles the first load. Our own syncUrl() is a goto to the query
+    // just loaded, and must not undo a search or sort made since.
+    if (type === 'enter' || (type === 'goto' && to?.url.search === loadedQuery)) return;
+    const before = viewQuery();
+    hydrateFromUrl();
+    if (viewQuery() !== before) loadClients();
+  });
+
   function hydrateFromUrl() {
     const p = page.url.searchParams;
     searchQuery = p.get('search') || '';
@@ -43,33 +62,49 @@
     currentPage = Number(p.get('page')) || 1;
   }
 
-  function syncUrl() {
+  /** The search, sort and page state as a query string, empty for the defaults. */
+  function viewQuery() {
     const p = new URLSearchParams();
     if (searchQuery) p.set('search', searchQuery);
     if (sortBy !== 'created_at') p.set('sort_by', sortBy);
     if (sortDir !== 'desc') p.set('sort_dir', sortDir);
     if (currentPage > 1) p.set('page', String(currentPage));
     const qs = p.toString();
-    goto(qs ? `?${qs}` : page.url.pathname, {
+    return qs ? `?${qs}` : '';
+  }
+
+  function syncUrl() {
+    const query = viewQuery();
+    if (query === page.url.search) return;
+    goto(query || page.url.pathname, {
       replace: true,
       reset: false
     });
   }
 
   async function loadClients() {
+    // Only the newest request may touch the page: a slow earlier response would
+    // show clients that do not match the search.
+    const seq = ++loadSeq;
+    const query = viewQuery();
     loading = true;
+    loadError = false;
     try {
       const params = { sort_by: sortBy, sort_dir: sortDir, page: currentPage, per_page: PER_PAGE };
       if (searchQuery) params.search = searchQuery;
       const result = await clientsApi.listPaginated(params);
+      if (seq !== loadSeq) return;
       clients = result.clients;
       pagination = result;
       currentPage = result.page || currentPage;
+      loadedQuery = viewQuery();
       syncUrl();
     } catch (error) {
+      if (seq !== loadSeq) return;
+      loadError = query !== loadedQuery;
       toast.error(error.message || 'Failed to load clients');
     } finally {
-      loading = false;
+      if (seq === loadSeq) loading = false;
     }
   }
 
@@ -132,7 +167,9 @@
   <div class="page-header">
     <div class="page-header-text">
       <h1>Clients</h1>
-      <p class="page-subtitle">{pagination.total} client{pagination.total !== 1 ? 's' : ''}</p>
+      {#if !loadError}
+        <p class="page-subtitle">{pagination.total} client{pagination.total !== 1 ? 's' : ''}</p>
+      {/if}
     </div>
     <a href="/clients/new" class="btn btn-primary">
       <Icon name="plus" size="sm" />
@@ -156,13 +193,13 @@
     <div class="loading-container">
       <div class="spinner"></div>
     </div>
+  {:else if loadError}
+    <LoadError message="Couldn't load clients." onretry={loadClients} />
   {:else if clients.length > 0}
     <div class="clients-grid">
-      {#each clients as client}
+      {#each clients as client (client.id)}
         <ClientListCard
           {client}
-          onopen={(detail) => goto(`/clients/${detail}`)}
-          onedit={(detail) => goto(`/clients/${detail}/edit`)}
           ondelete={(detail) => openDeleteModal(detail)}
         />
       {/each}
@@ -176,7 +213,7 @@
       onpagechange={(detail) => changePage(detail)}
     />
   {:else}
-    <div class="empty-state">
+    <div class="card empty-state">
       <div class="empty-state-icon">
         <Icon name="users" size="xl" />
       </div>
@@ -188,10 +225,10 @@
           Add your first client to start creating invoices.
         {/if}
       </div>
-      <button class="btn btn-primary mt-6" onclick={() => goto('/clients/new')}>
+      <a class="btn btn-primary mt-6" href="/clients/new">
         <Icon name="plus" size="sm" />
         Add Client
-      </button>
+      </a>
     </div>
   {/if}
 </div>
@@ -210,78 +247,9 @@
 />
 
 <style>
-  .page-content {
-    padding: var(--space-8);
-    max-width: 1400px;
-  }
-
-  .page-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    margin-bottom: var(--space-6);
-    gap: var(--space-4);
-  }
-
-  .page-header h1 {
-    font-size: 1.5rem;
-    font-weight: 600;
-    color: var(--color-text);
-    margin: 0;
-  }
-
-  .page-subtitle {
-    color: var(--color-text-secondary);
-    font-size: 0.875rem;
-    margin: var(--space-1) 0 0 0;
-  }
-
-  .loading-container {
-    display: flex;
-    justify-content: center;
-    padding: var(--space-12);
-  }
-
-  .spinner {
-    width: 32px;
-    height: 32px;
-    border: 3px solid var(--color-border);
-    border-top-color: var(--color-primary);
-    border-radius: 50%;
-    animation: spin 0.75s linear infinite;
-  }
-
   .clients-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
     gap: var(--space-4);
-  }
-
-  .empty-state {
-    text-align: center;
-    padding: var(--space-12);
-    background: var(--color-bg-elevated);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-xl);
-  }
-
-  .empty-state-icon {
-    color: var(--color-text-tertiary);
-    margin-bottom: var(--space-4);
-  }
-
-  .empty-state-title {
-    font-size: 1.25rem;
-    font-weight: 600;
-    color: var(--color-text);
-    margin-bottom: var(--space-2);
-  }
-
-  .empty-state-description {
-    color: var(--color-text-secondary);
-  }
-
-  @keyframes spin {
-    to { transform: rotate(360deg); }
   }
 </style>

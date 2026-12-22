@@ -189,6 +189,7 @@ POST /api/invoices
 ```
 - `document_type`: `"invoice"` (default) or `"quote"` (uses Q-YYYYMMDD-N numbering).
 - `unit_type`: `"qty"` (default) or `"hours"`.
+- Omit `currency_code` to use the client's `preferred_currency`, then the business default. It cannot be changed after creation.
 - Omit `issue_date` to default to today. Omit `due_date` to auto-calculate from `payment_terms_days`.
 - Omit `invoice_number_override` for auto-generated numbers (YYYYMMDD-N format).
 - Items are optional; you can add them later.
@@ -221,6 +222,17 @@ PUT /api/invoices/{id}
 `status`: `draft` | `sent` | `paid` | `overdue` | `cancelled`
 Note: Changing `issue_date` regenerates the invoice number.
 
+`items` is optional. When sent, it replaces the whole list: a line with an `id` is updated, a line without one is added, and any line you leave out is deleted.
+```json
+{"items": [{"id": 7, "description": "Design", "quantity": 2, "unit_price": 150}, {"description": "Hosting", "unit_price": 40}]}
+```
+
+### List what happened to an invoice or quote
+```
+GET /api/invoices/{id}/events
+```
+Newest first: created, emailed, reminded, failed emails, payments, status changes, link opened, and a quote's answer. `emailed` means the mail server accepted the message, and `link_opened` can be a mail scanner; neither proves the client read it.
+
 ### Delete invoice (soft)
 ```
 DELETE /api/invoices/{id}
@@ -242,6 +254,21 @@ POST /api/invoices/bulk
 }
 ```
 `action`: `mark_sent` | `mark_paid` | `delete`. Max 100 IDs per request.
+
+### Convert a quote to an invoice
+```
+POST /api/invoices/{quote_id}/convert
+```
+```json
+{"issue_date": "2025-06-20", "payment_terms_days": 30, "invoice_number_override": "CUSTOM-002"}
+```
+All fields optional; the body can be omitted. Returns `201` with the new draft invoice. The quote is kept, and the two are linked through `converted_to_invoice_id` and `converted_from_invoice_id`. A quote converts only once: a second attempt returns `400`.
+
+### Duplicate an invoice or quote
+```
+POST /api/invoices/{id}/duplicate
+```
+Optional body: `{"issue_date": "2025-07-01"}` (default: today). Returns `201` with a new draft: same client, type, line items, tax, currency, payment terms, notes and payment instructions, with its own number and no payments. `client_reference` is not copied. Returns `400` if the client is in the trash.
 
 ---
 
@@ -267,6 +294,79 @@ PUT /api/invoices/{invoice_id}/items/{item_id}
 ```
 DELETE /api/invoices/{invoice_id}/items/{item_id}
 ```
+
+### Find past items and their latest price
+```
+GET /api/line-history?q=design&client_id=1&currency_code=USD&limit=8
+```
+All parameters are optional. Each distinct description and unit type is listed once, this client's first, at the price they were last charged. `same_client` is `false` when the price comes from another client. Only one currency is returned: the one given, else the client's, else the business default.
+
+---
+
+## Payments
+
+Record what a client paid instead of setting `status` to `paid`: the invoice becomes
+`paid` by itself once its payments cover the total, and part payments keep a balance.
+
+### List payments
+```
+GET /api/invoices/{id}/payments
+```
+Returns `total`, `amount_paid`, `amount_due`, `is_partially_paid` and `payments`. Amounts are strings in the invoice's currency.
+
+### Record a payment
+```
+POST /api/invoices/{id}/payments
+Idempotency-Key: acme-wire-2025-07-02
+```
+```json
+{
+  "amount": "500.00",
+  "payment_date": "2025-07-02",
+  "method": "bank_transfer",
+  "reference": "TXN-8841",
+  "notes": "First half",
+  "allow_overpayment": false
+}
+```
+Only `amount` is required. Returns `201` with the same body as the list.
+- Always send an `Idempotency-Key` header (8-255 characters, new for each real payment). Repeating a request with the same key returns the payment already recorded, so a retry cannot record it twice.
+- More than the balance is refused with `400` unless `allow_overpayment` is `true`.
+- Quotes and cancelled invoices are refused with `400`.
+
+### Update a payment
+```
+PUT /api/payments/{payment_id}
+```
+Body: `amount`, `payment_date`, `method`, `reference`, `notes`, all optional.
+
+### Delete a payment
+```
+DELETE /api/payments/{payment_id}
+```
+Returns `204`. An invoice this leaves short goes back to `sent` or `overdue`.
+
+### Create a client link
+```
+POST /api/invoices/{id}/client-link
+```
+A private web page for an invoice or quote. The client needs no login to read it, download the PDF, pay by card (when online payments are on), or accept or decline a quote. Returns `{"invoice_id": 1, "url": "...", "can_pay": true, "warning": null}`; repeating the call returns the same link, which is also the document's `payment_link_url`. A draft shows "not available yet" until it is emailed or marked as sent. Returns `400` when the app base URL is not one clients can reach.
+
+A client's answer is on the quote as `quote_response` (`accepted` or `declined`), `quote_responded_name` and `quote_responded_at`; the reason and the total they agreed to are in `GET /api/invoices/{id}/events`. Changing the quote's lines or tax withdraws the answer. Accepting does not convert the quote.
+
+### Replace a client link
+```
+POST /api/invoices/{id}/client-link/replace
+```
+For a link that reached the wrong person. Same response. The old link stops working at once, also in emails and PDFs already sent, so confirm with the user first.
+
+### Create an online payment link
+```
+POST /api/invoices/{id}/payment-link
+```
+The client link again, but refused unless the invoice can be paid online right now. Returns `{"invoice_id": 1, "payment_link_url": "...", "amount_due": "500.00", "currency_code": "USD", "provider": "stripe"}`. The link is permanent: repeating the call returns the same one, and it always charges the current balance.
+
+Online payments must be turned on in the web UI, which bot keys cannot do. Returns `400` when they are off, for a quote or cancelled invoice, and when nothing is owed.
 
 ---
 
@@ -301,7 +401,13 @@ POST /api/invoices/{id}/send-email
   "body": "Please find your invoice attached."
 }
 ```
-All fields optional — defaults to client's email and saved templates. PDF is auto-generated if needed. Draft invoices are automatically marked as `sent` on success.
+All fields optional — defaults to client's email and saved templates. PDF is auto-generated if needed. Draft invoices are automatically marked as `sent` on success. Separate several addresses with commas.
+
+### Send a payment reminder now
+```
+POST /api/invoices/{id}/send-reminder
+```
+For a sent or overdue invoice with a balance. This emails the client. It works with automatic reminders off.
 
 ### Preview email (template expansion)
 ```
@@ -310,7 +416,7 @@ POST /api/invoices/{id}/email-preview
 ```json
 {
   "subject_template": "Invoice {invoice_number} from {business_name}",
-  "body_template": "Hi {client_name},\\n\\nPlease find invoice {invoice_number} for {total}."
+  "body_template": "Hi {client_name},\n\nPlease find invoice {invoice_number} for {total}."
 }
 ```
 Returns the expanded subject and body without sending.
@@ -320,7 +426,7 @@ Returns the expanded subject and body without sending.
 GET /api/settings/email-templates
 ```
 Returns current templates, defaults, and available placeholders:
-`{invoice_number}`, `{quote_number}`, `{document_type}`, `{client_name}`, `{client_business_name}`, `{client_email}`, `{total}`, `{amount}`, `{subtotal}`, `{due_date}`, `{issue_date}`, `{your_name}`, `{business_name}`.
+`{invoice_number}`, `{quote_number}`, `{document_type}`, `{client_name}`, `{client_business_name}`, `{client_email}`, `{total}`, `{amount}`, `{subtotal}`, `{due_date}`, `{issue_date}`, `{your_name}`, `{business_name}`, `{payment_summary}`, `{document_link}`, `{payment_link}` (blank unless the client can pay there), `{amount_due}`, `{amount_paid}`, `{line_items}`.
 
 ### Update email templates
 ```
@@ -329,7 +435,7 @@ PUT /api/settings/email-templates
 ```json
 {
   "email_subject_template": "Invoice {invoice_number} from {business_name}",
-  "email_body_template": "Hi {client_name},\\n\\nAttached is invoice {invoice_number} for {total}, due {due_date}."
+  "email_body_template": "Hi {client_name},\n\nAttached is invoice {invoice_number} for {total}, due {due_date}."
 }
 ```
 Set to empty string `""` to reset to defaults.
@@ -398,8 +504,14 @@ POST /api/recurring
   ]
 }
 ```
-`frequency`: `daily` | `weekly` | `monthly` | `quarterly` | `yearly`
-`schedule_day`: day of month (1-31) for monthly/quarterly/yearly, or day of week (0=Mon, 6=Sun) for weekly.
+- `frequency`: `daily` | `weekly` | `monthly` | `quarterly` | `yearly`
+- `schedule_day`: day of month (1-31) for monthly/quarterly/yearly, or day of week (0=Mon, 6=Sun) for weekly. It sets every date after the first. If omitted, it is taken from `next_invoice_date`, else 1.
+- `next_invoice_date`: the first invoice date. Omit it to start on the next scheduled day.
+- `schedule_month`: calendar month (1-12) for yearly schedules.
+- `quarter_month`: month within each quarter (1-3) for quarterly schedules.
+- `currency_code`: defaults to the client's `preferred_currency`, then the business default.
+- `line_items`: an empty list is refused with `400`.
+- `auto_email_enabled`: `true` emails each invoice to the client when it is generated. `email_subject_template` and `email_body_template` override the default email and take the same placeholders.
 
 ### Get schedule
 ```
@@ -410,7 +522,8 @@ GET /api/recurring/{id}
 ```
 PUT /api/recurring/{id}
 ```
-Body: same fields as create, all optional. Also accepts `is_active`.
+Body: same fields as create except `client_id`, all optional. Also accepts `is_active`.
+Changing only the day or month moves the next invoice within its own period, so nothing is billed twice or skipped.
 
 ### Delete schedule
 ```
@@ -427,18 +540,26 @@ POST /api/recurring/{id}/resume
 ```
 POST /api/recurring/{id}/trigger
 ```
-Manually creates an invoice from the schedule and advances the next date.
+Creates an invoice from the schedule dated today, and emails it if `auto_email_enabled` is on. The next date only advances if it was already due. Returns `invoice_id`, `invoice_number`, `next_invoice_date` and, when emailing was attempted, `emailed` with any `email_error`.
 
 ---
 
 ## Analytics
+
+### What needs attention
+```
+GET /api/analytics/attention?limit=50
+```
+Online payments that could not be recorded, failed emails, accepted quotes, overdue invoices, old drafts and unanswered quotes, most pressing first. Each item has a `reason` and an `action`: `send_reminder`, `send_email`, `follow_up`, `convert`, `add_email`, `review` or `open`. `total` counts everything, including items past `limit`.
+
+For the kind `payment_unrecorded`, `amount` is what the client paid through Stripe. The owner has to refund it there or record it. The item goes away once a payment is recorded on that invoice, or after 30 days. `in_trash` means the invoice must be restored before it can be opened.
 
 ### Revenue summary
 ```
 GET /api/analytics/revenue?from_date=2025-01-01&to_date=2025-12-31&group_by=month
 ```
 `group_by`: `month` | `quarter` | `year`
-Returns totals (invoiced, paid, outstanding, draft, overdue) and breakdown by period.
+Returns totals (invoiced, paid, received, outstanding, draft, overdue) and breakdown by period. `paid` is what has been paid on the invoices issued in the period; `received` is the payments dated in it, which is the cash-basis figure. Neither counts payments on cancelled, draft or trashed invoices, so money kept from a cancelled job has to be added by hand. The payments CSV lists the payments on cancelled and draft invoices.
 
 ### Client lifetime value
 ```
@@ -446,6 +567,33 @@ GET /api/analytics/clients?limit=20
 GET /api/analytics/clients?client_id=1
 ```
 Returns total invoiced, total paid, invoice counts, first/last invoice dates per client.
+
+### Accounts-receivable aging
+```
+GET /api/analytics/aging
+GET /api/analytics/aging?as_of=2025-06-30
+```
+Unpaid balances by days overdue: `current`, `1_30`, `31_60`, `61_90`, `over_90`. Totals are in `by_currency`; `invoices` lists each one, most overdue first. Balances are today's, so `as_of` changes the days overdue, not what has been paid.
+
+### Single-currency roll-up
+```
+GET /api/analytics/consolidated?from_date=2025-01-01&to_date=2025-12-31
+```
+Every other figure is reported per currency; never add those together. This one converts using the rate stored on each invoice. Invoices without a rate are left out, so check `coverage.complete`.
+
+---
+
+## Export
+
+```
+GET /api/export/{kind}.csv?from_date=2025-01-01&to_date=2025-12-31
+```
+`kind`: `invoices` | `line_items` | `payments` | `clients`. Returns `text/csv`. Also accepts `include_deleted=true` and, for `invoices` and `line_items`, `document_type=invoice` or `quote`. The client list ignores the dates.
+
+```
+GET /api/export/books-machine.json
+```
+Everything, as a Books Machine import bundle.
 
 ---
 
@@ -528,5 +676,5 @@ Common HTTP status codes: `400` (bad request), `401` (unauthorized), `404` (not 
 
 ## Rate Limits
 
-Most read endpoints allow 60-120 requests/minute. Write endpoints are more restrictive (10-60/hour). The `Retry-After` header indicates when to retry after a `429`.
+Most read endpoints allow 60-120 requests/minute. Most writes allow 30-120/minute, but creating clients, invoices, converted quotes, PDFs and payment links is limited to 30-60/hour. The `Retry-After` header indicates when to retry after a `429`.
 

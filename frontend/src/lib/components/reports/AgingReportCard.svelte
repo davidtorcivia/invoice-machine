@@ -35,82 +35,74 @@
     </div>
   </div>
 
-  <div class="card-body">
-    {#if currencies.length === 0}
-      <p class="empty">Nothing outstanding. Every issued invoice has been paid.</p>
-    {:else}
-      {#each currencies as currency (currency)}
-        {@const data = byCurrency[currency]}
-        <div class="currency-block">
-          {#if currencies.length > 1}
-            <h3 class="currency-heading">{currency}</h3>
-          {/if}
+  {#if currencies.length === 0}
+    <p class="empty">Nothing outstanding. Every issued invoice has been paid.</p>
+  {:else}
+    {#each currencies as currency (currency)}
+      {@const data = byCurrency[currency]}
+      <div class="currency-block">
+        {#if currencies.length > 1}
+          <h3 class="currency-heading">{currency}</h3>
+        {/if}
 
-          <div class="bucket-grid">
-            {#each BUCKET_ORDER as bucket (bucket)}
-              <div class="bucket" class:severe={bucket === 'over_90' && parseFloat(data.buckets[bucket]) > 0}>
-                <span class="bucket-label">{BUCKET_LABELS[bucket]}</span>
-                <span class="bucket-value">{formatCurrency(data.buckets[bucket], currency)}</span>
-                <span class="bucket-count">
-                  {data.counts[bucket]} invoice{data.counts[bucket] === 1 ? '' : 's'}
-                </span>
-              </div>
-            {/each}
-          </div>
-
-          <p class="currency-total">
-            Total outstanding:
-            <strong>{formatCurrency(data.total_outstanding, currency)}</strong>
-            across {data.invoice_count} invoice{data.invoice_count === 1 ? '' : 's'}
-          </p>
+        <div class="bucket-grid">
+          {#each BUCKET_ORDER as bucket (bucket)}
+            <div class="bucket" class:severe={bucket === 'over_90' && data.counts[bucket] > 0} class:zero={!data.counts[bucket]}>
+              <span class="bucket-label">{BUCKET_LABELS[bucket]}</span>
+              <span class="bucket-value">{formatCurrency(data.buckets[bucket], currency)}</span>
+              <span class="bucket-count">
+                {data.counts[bucket]} invoice{data.counts[bucket] === 1 ? '' : 's'}
+              </span>
+            </div>
+          {/each}
         </div>
-      {/each}
 
-      {#if overdueInvoices.length > 0}
-        <div class="table-scroll">
-          <table class="table">
-            <thead>
+        <p class="currency-total">
+          Total outstanding:
+          <strong>{formatCurrency(data.total_outstanding, currency)}</strong>
+          across {data.invoice_count} invoice{data.invoice_count === 1 ? '' : 's'}
+        </p>
+      </div>
+    {/each}
+
+    {#if overdueInvoices.length > 0}
+      <div class="table-container">
+        <table class="table">
+          <thead>
+            <tr>
+              <th scope="col">Invoice</th>
+              <th scope="col">Client</th>
+              <th scope="col" class="due-col">Due</th>
+              <th scope="col" class="text-right nowrap">Days late</th>
+              <th scope="col" class="text-right nowrap">Balance</th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each overdueInvoices as invoice (invoice.invoice_id)}
               <tr>
-                <th scope="col">Invoice</th>
-                <th scope="col">Client</th>
-                <th scope="col">Due</th>
-                <th scope="col" class="numeric">Days overdue</th>
-                <th scope="col" class="numeric">Balance</th>
+                <td>
+                  <a class="cell-link font-mono" href="/invoices/{invoice.invoice_id}">#{invoice.invoice_number}</a>
+                </td>
+                <td>{invoice.client_name || 'No client'}</td>
+                <td class="due-col nowrap text-secondary">{formatDate(invoice.due_date)}</td>
+                <td class="text-right nowrap">{invoice.days_overdue}</td>
+                <td class="text-right nowrap balance">
+                  {formatCurrency(invoice.amount_due, invoice.currency_code)}
+                </td>
               </tr>
-            </thead>
-            <tbody>
-              {#each overdueInvoices as invoice (invoice.invoice_id)}
-                <tr>
-                  <td>
-                    <a href="/invoices/{invoice.invoice_id}">{invoice.invoice_number}</a>
-                  </td>
-                  <td>{invoice.client_name || 'No client'}</td>
-                  <td>{formatDate(invoice.due_date)}</td>
-                  <td class="numeric">{invoice.days_overdue}</td>
-                  <td class="numeric">
-                    {formatCurrency(invoice.amount_due, invoice.currency_code)}
-                  </td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        </div>
-      {/if}
+            {/each}
+          </tbody>
+        </table>
+      </div>
     {/if}
-  </div>
+  {/if}
 </div>
 
 <style>
-  .card-subtitle {
-    margin: var(--space-1) 0 0;
-    font-size: 0.8rem;
-    color: var(--color-text-secondary);
-  }
-
   .empty {
     margin: 0;
     color: var(--color-text-secondary);
-    font-size: 0.9rem;
+    font-size: var(--text-base);
   }
 
   .currency-block + .currency-block {
@@ -119,58 +111,68 @@
 
   .currency-heading {
     margin: 0 0 var(--space-3);
-    font-size: 0.9rem;
-    font-weight: 600;
+    font-size: var(--text-md);
   }
 
   .bucket-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
     gap: var(--space-3);
   }
 
   .bucket {
     display: flex;
     flex-direction: column;
-    gap: 0.15rem;
+    gap: 0.125rem;
+    min-width: 0;
     padding: var(--space-3);
     border: 1px solid var(--color-border);
-    border-radius: var(--radius-md, 6px);
+    border-radius: var(--radius-md);
   }
 
   .bucket.severe {
-    border-color: var(--color-danger, #dc2626);
+    border-color: var(--color-danger);
+  }
+
+  .bucket.zero .bucket-value {
+    color: var(--color-text-tertiary);
+    font-weight: 500;
   }
 
   .bucket-label {
-    font-size: 0.75rem;
+    font-size: var(--text-sm);
     color: var(--color-text-secondary);
   }
 
   .bucket-value {
-    font-size: 1.05rem;
+    font-size: 1rem;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
   }
 
   .bucket-count {
-    font-size: 0.72rem;
+    font-size: var(--text-xs);
     color: var(--color-text-secondary);
   }
 
   .currency-total {
     margin: var(--space-3) 0 0;
-    font-size: 0.85rem;
+    font-size: var(--text-base);
     color: var(--color-text-secondary);
   }
 
-  .table-scroll {
+  .card > .table-container {
     margin-top: var(--space-6);
-    overflow-x: auto;
   }
 
-  .numeric {
-    text-align: right;
-    font-variant-numeric: tabular-nums;
+  .balance {
+    font-weight: 600;
+  }
+
+  @media (max-width: 640px) {
+    .due-col {
+      display: none;
+    }
   }
 </style>

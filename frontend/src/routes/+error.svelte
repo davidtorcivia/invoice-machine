@@ -143,7 +143,7 @@
     font-size: 4rem;
     font-weight: 800;
     font-family: var(--font-mono);
-    background: linear-gradient(135deg, var(--color-primary), var(--color-primary-dark, #0d7a2e));
+    background: linear-gradient(135deg, var(--color-primary), var(--color-primary-hover));
     -webkit-background-clip: text;
     -webkit-text-fill-color: transparent;
     background-clip: text;

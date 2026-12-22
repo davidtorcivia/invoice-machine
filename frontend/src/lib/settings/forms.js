@@ -6,6 +6,7 @@ export const DEFAULT_SETTINGS_SECTIONS = {
   invoiceDefaults: false,
   taxSettings: false,
   paymentMethods: false,
+  clientLinks: false,
   smtpSettings: false,
   mcpIntegration: false,
   botApi: false,
@@ -32,7 +33,8 @@ export function createProfileForm() {
     defaultPaymentInstructions: '',
     defaultTaxEnabled: false,
     defaultTaxRate: '',
-    defaultTaxName: 'Tax'
+    defaultTaxName: 'Tax',
+    clientLinksEnabled: false
   };
 }
 
@@ -96,8 +98,10 @@ export function mapProfileToProfileForm(profile) {
     defaultNotes: profile.default_notes || '',
     defaultPaymentInstructions: profile.default_payment_instructions || '',
     defaultTaxEnabled: profile.default_tax_enabled || false,
-    defaultTaxRate: profile.default_tax_rate || '',
-    defaultTaxName: profile.default_tax_name || 'Tax'
+    // Number() drops padding: 10.00 shows as 10.
+    defaultTaxRate: `${Number(profile.default_tax_rate) || ''}`,
+    defaultTaxName: profile.default_tax_name || 'Tax',
+    clientLinksEnabled: profile.client_links_enabled || false
   };
 }
 
@@ -159,23 +163,36 @@ export function buildProfilePayload(form, paymentMethods, appBaseUrl) {
     payment_methods: paymentMethods,
     app_base_url: appBaseUrl || null,
     default_tax_enabled: form.defaultTaxEnabled,
-    default_tax_rate: form.defaultTaxRate || undefined,
-    default_tax_name: form.defaultTaxName || undefined
+    // The rate cannot be null, so an emptied field means no tax.
+    default_tax_rate: form.defaultTaxRate || 0,
+    default_tax_name: form.defaultTaxName || undefined,
+    client_links_enabled: form.clientLinksEnabled
   };
+}
+
+/**
+ * The server refuses a changed username unless the password is sent again, and a
+ * password without a username is never used, so clearing one clears both.
+ */
+export function removesSmtpPassword(form) {
+  return form.passwordSet && !form.username && !form.password;
 }
 
 export function buildSmtpPayload(form) {
   const data = {
     smtp_enabled: form.enabled,
-    smtp_host: form.host || undefined,
+    // null clears a field; one left out would silently keep its old value.
+    smtp_host: form.host || null,
     smtp_port: Number(form.port) || 587,
-    smtp_username: form.username || undefined,
-    smtp_from_email: form.fromEmail || undefined,
-    smtp_from_name: form.fromName || undefined,
+    smtp_username: form.username || null,
+    smtp_from_email: form.fromEmail || null,
+    smtp_from_name: form.fromName || null,
     smtp_use_tls: form.useTls
   };
   if (form.password) {
     data.smtp_password = form.password;
+  } else if (removesSmtpPassword(form)) {
+    data.smtp_password = null;
   }
   return data;
 }
@@ -213,4 +230,30 @@ export function formatBackupBytes(bytes) {
 
 export function formatBackupDate(isoString) {
   return new Date(isoString).toLocaleString();
+}
+
+// Backups run nightly, so a day plus a couple of hours' slack means one was missed.
+const STALE_BACKUP_MS = 26 * 60 * 60 * 1000;
+
+function formatAge(ms) {
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 1) return 'just now';
+  const [count, unit] =
+    minutes < 60
+      ? [minutes, 'minute']
+      : minutes < 48 * 60
+        ? [Math.floor(minutes / 60), 'hour']
+        : [Math.floor(minutes / (24 * 60)), 'day'];
+  return `${count} ${unit}${count === 1 ? '' : 's'} ago`;
+}
+
+/** The newest backup's age, and whether automatic backups have fallen behind. */
+export function describeLastBackup(backups, enabled, now = Date.now()) {
+  // A pre-restore copy holds the data that was replaced; it is not a backup of this data.
+  const times = backups.filter((b) => !b.pre_restore).map((b) => new Date(b.created_at).getTime());
+  if (times.length === 0) {
+    return { label: enabled ? 'No backup yet' : 'No backups. Automatic backups are off', stale: enabled };
+  }
+  const age = Math.max(0, now - Math.max(...times));
+  return { label: `Last backup: ${formatAge(age)}`, stale: enabled && age > STALE_BACKUP_MS };
 }

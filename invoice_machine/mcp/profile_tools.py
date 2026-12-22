@@ -46,12 +46,14 @@ async def update_business_profile(
     ein: str | None = None,
     accent_color: str | None = None,
     default_payment_terms_days: int | None = None,
+    default_currency_code: str | None = None,
     default_notes: str | None = None,
     default_payment_instructions: str | None = None,
     theme_preference: str | None = None,
     default_tax_enabled: bool | None = None,
     default_tax_rate: float | None = None,
     default_tax_name: str | None = None,
+    client_links_enabled: bool | None = None,
     smtp_enabled: bool | None = None,
     smtp_host: str | None = None,
     smtp_port: int | None = None,
@@ -70,9 +72,13 @@ async def update_business_profile(
         ein: Tax ID / EIN
         accent_color: PDF accent color (hex format, e.g. #0891b2)
         default_payment_terms_days: Default payment terms (e.g. 30 for Net 30)
+        default_currency_code: 3-letter currency for clients without their own (e.g. "EUR").
+            Existing invoices and schedules keep the currency they have
         theme_preference: UI theme preference (system, light, dark)
         default_tax_rate: Default tax rate percentage (e.g. 8.25 for 8.25%)
         default_tax_name: Default tax name (e.g. "VAT", "Sales Tax", "GST")
+        client_links_enabled: Give every invoice and quote emailed to a client a link to its
+            own web page. Needs an app base URL (set in the web UI) that clients can reach
         smtp_port: SMTP server port (default 587)
         smtp_use_tls: Use TLS/STARTTLS (default True)
         email_subject_template: Default email subject template with placeholders

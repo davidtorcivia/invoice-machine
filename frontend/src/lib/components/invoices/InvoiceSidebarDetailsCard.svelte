@@ -62,7 +62,7 @@
   }
 
   .detail-item dt {
-    font-size: 0.8125rem;
+    font-size: var(--text-sm);
     color: var(--color-text-secondary);
   }
 
@@ -76,19 +76,19 @@
     align-items: center;
     padding: var(--space-1) var(--space-2);
     border-radius: var(--radius-sm);
-    font-size: 0.75rem;
+    font-size: var(--text-xs);
     font-weight: 600;
     text-transform: uppercase;
     letter-spacing: 0.03em;
   }
 
   .doc-type-invoice {
-    background: color-mix(in srgb, var(--color-primary) 15%, transparent);
-    color: var(--color-primary);
+    background: var(--color-primary-light);
+    color: var(--color-primary-text);
   }
 
   .doc-type-quote {
-    background: color-mix(in srgb, var(--color-warning) 15%, transparent);
-    color: var(--color-warning);
+    background: var(--color-warning-light);
+    color: var(--color-warning-text);
   }
 </style>

@@ -3,8 +3,9 @@
 
   import { onMount, tick } from 'svelte';
   import { page } from '$app/state';
-  import { goto } from '$app/navigation';
   import { invoicesApi, profileApi } from '#lib/api.js';
+  import { createLineItem, focusLineItem, lineItemDraft, readLineItems } from '#lib/invoices/lineItems.js';
+  import { notesToSave, usesDefaultNotes } from '#lib/invoices/notes.js';
   import { parseJsonArray, stringifyJsonArray } from '#lib/json.js';
   import { addDays, toast } from '#lib/stores.js';
   import { createUnsavedGuard } from '#lib/unsavedGuard.js';
@@ -18,11 +19,12 @@
   import InvoiceTaxCard from '#lib/components/invoices/InvoiceTaxCard.svelte';
   import InvoiceTypeCard from '#lib/components/invoices/InvoiceTypeCard.svelte';
 
-  let invoiceId = $derived(page.params.id || '');
+  // Fixed for this page's lifetime: +layout.svelte starts the next invoice afresh, and a
+  // request still running when the user moves on must not pick up the new id.
+  const invoiceId = page.params.id || '';
 
   /**
    * @typedef {{ id: string, name: string, instructions?: string }} PaymentMethod
-   * @typedef {{ id?: number|string, description: string, quantity: number, unit_type: string, unit_price: string|number }} InvoiceItemDraft
    */
 
   let invoice = $state(/** @type {import('#lib/types.js').Invoice|null} */ (null));
@@ -41,11 +43,10 @@
   let showPaymentInstructions = $state(true);
   /** @type {string[]} */
   let selectedPaymentMethods = $state([]);
-  /** @type {InvoiceItemDraft[]} */
+  /** @type {import('#lib/invoices/lineItems.js').LineItemDraft[]} */
   let items = $state([]);
 
   let useDefaultNotes = $state(false);
-  let originalNotes = $state('');
   let defaultNotesInitialized = $state(false);
 
   let taxEnabled = $state(false);
@@ -85,6 +86,7 @@
     }
   });
 
+  let documentLabel = $derived(invoice?.document_type === 'quote' ? 'Quote' : 'Invoice');
   let defaultNotesText = $derived(profile?.default_notes || '');
 
   onMount(async () => {
@@ -120,28 +122,21 @@
       clientReference = data.client_reference || '';
       showPaymentInstructions = data.show_payment_instructions !== false;
       selectedPaymentMethods = parseJsonArray(data.selected_payment_methods);
-      items = (data.items || []).map(item => ({
-        id: item.id,
-        description: item.description,
-        quantity: item.quantity,
-        unit_type: item.unit_type || 'qty',
-        unit_price: item.unit_price,
-      }));
+      items = (data.items || []).map((item) => ({ id: item.id, ...lineItemDraft(item) }));
 
       if (items.length === 0) {
-        items = [{ description: '', quantity: 1, unit_price: '', unit_type: 'qty' }];
+        items = [createLineItem()];
       }
 
       taxEnabled = data.tax_enabled || false;
-      taxRate = data.tax_rate && parseFloat(data.tax_rate) > 0 ? data.tax_rate : '';
+      // Number() drops padding: 10.00 shows as 10.
+      taxRate = `${Number(data.tax_rate) || ''}`;
       taxName = data.tax_name || 'Tax';
 
-      originalNotes = data.notes || '';
       dueDateBasis = `${issueDate}|${paymentTermsDays}`;
     } catch (error) {
       toast.error(error.message || 'Failed to load invoice');
-      guard.allowLeave();
-      goto('/invoices');
+      guard.leave('/invoices');
     } finally {
       loading = false;
     }
@@ -150,85 +145,46 @@
   let effectiveNotes = $derived(useDefaultNotes && defaultNotesText ? defaultNotesText : notes);
   run(() => {
     if (!defaultNotesInitialized && profile && invoice) {
-      useDefaultNotes = !!(profile.default_notes && originalNotes === profile.default_notes);
+      // Settings can arrive after the form, and must not replace notes typed meanwhile.
+      const untouched = notes === (invoice.notes || '');
+      useDefaultNotes = untouched && usesDefaultNotes(invoice.notes, profile.default_notes);
       defaultNotesInitialized = true;
     }
   });
 
   async function saveInvoice() {
-    const validItems = items.filter(item => item.description.trim() && Number.isFinite(parseFloat(String(item.unit_price))));
-    if (validItems.length === 0) {
-      toast.error('Please add at least one line item');
+    const { items: lineItems, error: itemError } = readLineItems(items);
+    if (itemError) {
+      toast.error(itemError.message);
+      focusLineItem(itemError);
       return;
     }
 
     saving = true;
     try {
+      // One request, so a refused save changes nothing and the form keeps the edits.
       await invoicesApi.update(invoiceId, {
         issue_date: issueDate || undefined,
         due_date: dueDate || undefined,
         // An emptied number input binds null; 0 is a real value (due on receipt).
         payment_terms_days: paymentTermsDays == null ? undefined : Number(paymentTermsDays),
-        notes: effectiveNotes,
-        // Paid is applied last so its payment covers the new total. Any other change
-        // goes first: the item calls can already move a paid invoice back to sent, after
-        // which a later status update no longer removes the "Marked paid" payment.
-        status: status !== invoice?.status && status !== 'paid' ? status : undefined,
+        notes: notesToSave(effectiveNotes, invoice?.notes, defaultNotesText),
+        // Sent only when changed: the server may have moved it since the form was loaded.
+        status: status !== invoice?.status ? status : undefined,
         document_type: documentType,
         client_reference: clientReference,
         show_payment_instructions: showPaymentInstructions,
         selected_payment_methods: stringifyJsonArray(selectedPaymentMethods),
         tax_enabled: taxEnabled ? 1 : 0,
-        tax_rate: taxEnabled && taxRate ? parseFloat(taxRate) : 0,
+        tax_rate: taxEnabled && taxRate ? Number(taxRate) : 0,
         tax_name: taxName || 'Tax',
+        items: lineItems,
       });
 
-      const originalItemIds = new Set((invoice?.items || []).map((item) => item.id));
-      const currentItemIds = new Set(items.filter((item) => item.id).map((item) => item.id));
-
-      for (const itemId of originalItemIds) {
-        if (!currentItemIds.has(itemId)) {
-          await invoicesApi.deleteItem(invoiceId, itemId);
-        }
-      }
-
-      for (let i = 0; i < validItems.length; i++) {
-        const item = validItems[i];
-        if (item.id) {
-          await invoicesApi.updateItem(invoiceId, item.id, {
-            description: item.description,
-            quantity: Number(item.quantity) || 1,
-            unit_type: item.unit_type || 'qty',
-            unit_price: Number(item.unit_price) || 0,
-            sort_order: i,
-          });
-        } else {
-          await invoicesApi.addItem(invoiceId, {
-            description: item.description,
-            quantity: Number(item.quantity) || 1,
-            unit_type: item.unit_type || 'qty',
-            unit_price: Number(item.unit_price) || 0,
-            sort_order: i,
-          });
-        }
-      }
-
-      if (status === 'paid' && invoice?.status !== 'paid') {
-        await invoicesApi.update(invoiceId, { status });
-      }
-
-      toast.success('Invoice updated successfully');
-      guard.allowLeave();
-      goto(`/invoices/${invoiceId}`);
+      toast.success(`${documentLabel} updated successfully`);
+      guard.leave(`/invoices/${invoiceId}`);
     } catch (error) {
-      // The save is a sequence of calls; on failure some may have applied.
-      // Reload from the server so the form reflects the true persisted state.
-      toast.error(
-        (error.message || 'Failed to update invoice') +
-          ' — reloading the latest saved state.'
-      );
-      await loadInvoice();
-      guard.snapshot();
+      toast.error(error.message || `Failed to update ${documentLabel.toLowerCase()}`);
     } finally {
       saving = false;
     }
@@ -240,13 +196,12 @@
 
   function confirmDiscard() {
     showDiscardModal = false;
-    guard.allowLeave();
-    goto(`/invoices/${invoiceId}`);
+    guard.leave(`/invoices/${invoiceId}`);
   }
 </script>
 
 <Header
-  title={invoice ? `Edit Invoice #${invoice.invoice_number}` : 'Edit Invoice'}
+  title={invoice ? `Edit ${documentLabel} #${invoice.invoice_number}` : 'Edit Invoice'}
   subtitle={invoice ? (invoice.client_business || invoice.client_name || '') : ''}
 />
 
@@ -278,6 +233,7 @@
         {taxRate}
         {taxName}
         currencyCode={invoice?.currency_code || 'USD'}
+        clientId={invoice?.client_id}
       />
 
       <InvoiceTaxCard

@@ -8,13 +8,16 @@ from typing import cast
 
 from mcp.server.mcpserver.exceptions import ToolError
 
+from invoice_machine.database import BusinessProfile, Client
 from invoice_machine.presenters import dump_json_list, serialize_invoice, serialize_invoice_item
+from invoice_machine.service.common import normalize_unit_price, resolve_currency
+from invoice_machine.service.events import list_events
 from invoice_machine.service.invoices import InvoiceService
-from invoice_machine.utils import utc_now
+from invoice_machine.service.reminders import business_today
 
 from .annotations import ADDITIVE, ADDITIVE_IDEMPOTENT, DESTRUCTIVE, READ_ONLY, UPDATE
 from .context import get_session, mcp
-from .schemas import InvoiceItemOut, InvoiceOut
+from .schemas import InvoiceItemOut, InvoiceOut, LineItemIn, plain_items
 
 
 @mcp.tool(annotations=READ_ONLY)
@@ -31,7 +34,8 @@ async def list_invoices(
     List invoices with optional filters. Summary info only, no line items.
 
     Args:
-        status: Filter by status (draft, sent, paid, overdue, cancelled)
+        status: Filter by status (draft, sent, paid, overdue, cancelled). "overdue"
+            includes sent invoices already past due; "sent" leaves those out
         document_type: Filter by type ("invoice" or "quote")
         from_date: Filter from this date (ISO format, e.g. 2025-01-15)
         to_date: Filter to this date (ISO format)
@@ -51,11 +55,13 @@ async def list_invoices(
             limit=limit,
         )
 
+        today = await business_today(session)
         return cast(
             list[InvoiceOut],
             [
                 serialize_invoice(
                     invoice,
+                    today=today,
                     include_items=False,
                     include_formatted_total=True,
                     json_ready=True,
@@ -77,6 +83,7 @@ async def get_invoice(invoice_id: int) -> InvoiceOut:
             InvoiceOut,
             serialize_invoice(
                 invoice,
+                today=await business_today(session),
                 include_items=True,
                 include_formatted_total=True,
                 json_ready=True,
@@ -85,20 +92,38 @@ async def get_invoice(invoice_id: int) -> InvoiceOut:
         )
 
 
+@mcp.tool(annotations=READ_ONLY)
+async def get_invoice_activity(invoice_id: int) -> list[dict]:
+    """
+    Get what happened to an invoice or quote, newest first: created, emailed (to whom),
+    failed emails (with the reason), reminders, link opens, a client's answer to a quote
+    (with the name, reason and total), payments, status changes.
+
+    "emailed" means the mail server accepted the message, not that it was read, and
+    "link_opened" may be a mail scanner rather than a person.
+    Invoices sent before this history existed show no email entry, so a missing
+    entry on an old invoice does not prove it was never sent.
+    """
+    async with get_session() as session:
+        if not await InvoiceService.get_invoice(session, invoice_id):
+            raise ToolError(f"Invoice {invoice_id} not found")
+        return await list_events(session, invoice_id)
+
+
 @mcp.tool(annotations=ADDITIVE)
 async def create_invoice(
     client_id: int | None = None,
     issue_date: str | None = None,
     due_date: str | None = None,
     payment_terms_days: int | None = None,
-    currency_code: str = "USD",
+    currency_code: str | None = None,
     notes: str | None = None,
     document_type: str = "invoice",
     client_reference: str | None = None,
     show_payment_instructions: bool = True,
     selected_payment_methods: list[str] | None = None,
     invoice_number_override: str | None = None,
-    items: list[dict] | None = None,
+    items: list[LineItemIn] | None = None,
     tax_enabled: bool | None = None,
     tax_rate: float | None = None,
     tax_name: str | None = None,
@@ -107,23 +132,26 @@ async def create_invoice(
     Create a new invoice or quote.
 
     Args:
-        issue_date: Invoice date (ISO format, defaults to today, can be backdated)
+        issue_date: Invoice date (ISO format, defaults to today in the business
+            timezone, can be backdated)
         due_date: Explicit due date (ISO format, or auto-calculated from payment_terms)
         payment_terms_days: Payment terms in days (default: from client or business)
+        currency_code: 3-letter code (default: the client's preferred currency, then
+            the business default). It cannot be changed after creation.
         document_type: "invoice" or "quote" (quotes use Q-YYYYMMDD-N numbering)
         selected_payment_methods: List of payment method IDs to show on PDF
-        items: List of line items: [{description, quantity, unit_price, unit_type}]
-               unit_type can be "qty" (default) or "hours"
+        items: Line items; description and unit_price are required
         tax_rate: Tax rate percentage (defaults to business profile setting)
         tax_name: Tax name like "VAT" or "Sales Tax" (defaults to business profile setting)
     """
     async with get_session() as session:
-        issue_date_parsed = date.fromisoformat(issue_date) if issue_date else utc_now().date()
+        issue_date_parsed = (
+            date.fromisoformat(issue_date) if issue_date else await business_today(session)
+        )
         due_date_parsed = date.fromisoformat(due_date) if due_date else None
 
-        from decimal import Decimal
-
         tax_rate_decimal = Decimal(str(tax_rate)) if tax_rate is not None else None
+        client = await session.get(Client, client_id) if client_id is not None else None
 
         invoice = await InvoiceService.create_invoice(
             session,
@@ -131,14 +159,16 @@ async def create_invoice(
             issue_date=issue_date_parsed,
             due_date=due_date_parsed,
             payment_terms_days=payment_terms_days,
-            currency_code=currency_code,
+            currency_code=resolve_currency(
+                currency_code, client, await BusinessProfile.get(session)
+            ),
             notes=notes,
             document_type=document_type,
             client_reference=client_reference,
             show_payment_instructions=show_payment_instructions,
             selected_payment_methods=dump_json_list(selected_payment_methods),
             invoice_number_override=invoice_number_override,
-            items=items,
+            items=plain_items(items) if items else None,
             tax_enabled=tax_enabled,
             tax_rate=tax_rate_decimal,
             tax_name=tax_name,
@@ -147,6 +177,7 @@ async def create_invoice(
             InvoiceOut,
             serialize_invoice(
                 invoice,
+                today=await business_today(session),
                 include_items=True,
                 include_formatted_total=True,
                 json_ready=True,
@@ -174,6 +205,8 @@ async def update_invoice(
     Update invoice or quote fields.
 
     Note: Changing issue_date will regenerate the invoice_number based on the new date.
+    The due date moves with it only if it was issue date + payment terms; an agreed
+    due date stays.
 
     Args:
         issue_date: New issue date (ISO format) - changes invoice number!
@@ -225,6 +258,7 @@ async def update_invoice(
             InvoiceOut,
             serialize_invoice(
                 invoice,
+                today=await business_today(session),
                 include_items=False,
                 include_formatted_total=True,
                 json_ready=True,
@@ -249,13 +283,15 @@ async def convert_quote_to_invoice(
 
     Args:
         quote_id: The quote's ID (document_type must be "quote")
-        issue_date: Invoice date (ISO format, defaults to today UTC)
+        issue_date: Invoice date (ISO format, defaults to today in the business timezone)
     """
     async with get_session() as session:
         invoice = await InvoiceService.convert_quote_to_invoice(
             session,
             quote_id,
-            issue_date=date.fromisoformat(issue_date) if issue_date else None,
+            issue_date=(
+                date.fromisoformat(issue_date) if issue_date else await business_today(session)
+            ),
             payment_terms_days=payment_terms_days,
             invoice_number_override=invoice_number_override,
         )
@@ -266,12 +302,44 @@ async def convert_quote_to_invoice(
             "success": True,
             "invoice": serialize_invoice(
                 invoice,
+                today=await business_today(session),
                 include_items=True,
                 include_formatted_total=True,
                 json_ready=True,
                 selected_payment_methods_as_list=True,
             ),
         }
+
+
+@mcp.tool(annotations=ADDITIVE)
+async def duplicate_invoice(invoice_id: int, issue_date: str | None = None) -> InvoiceOut:
+    """
+    Create a new draft from an existing invoice or quote: same client, line items, tax,
+    currency, terms and notes, with its own number and no payments.
+
+    The client reference (PO number) is not copied, because it may cover only the old
+    job; set it with update_invoice if it still applies.
+
+    Args:
+        issue_date: Date of the copy (ISO format, defaults to today in the business timezone)
+    """
+    async with get_session() as session:
+        invoice = await InvoiceService.duplicate_invoice(
+            session, invoice_id, date.fromisoformat(issue_date) if issue_date else None
+        )
+        if invoice is None:
+            raise ToolError(f"Invoice {invoice_id} not found")
+        return cast(
+            InvoiceOut,
+            serialize_invoice(
+                invoice,
+                today=await business_today(session),
+                include_items=True,
+                include_formatted_total=True,
+                json_ready=True,
+                selected_payment_methods_as_list=True,
+            ),
+        )
 
 
 @mcp.tool(annotations=DESTRUCTIVE)
@@ -310,7 +378,7 @@ async def add_invoice_item(
             invoice_id,
             description,
             quantity,
-            Decimal(str(unit_price)),
+            normalize_unit_price(unit_price),
             unit_type=unit_type,
         )
         if item is None:

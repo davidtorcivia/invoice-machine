@@ -147,3 +147,44 @@ class TestEmailEndpoints:
             json={"recipient_email": "test@example.com"},
         )
         assert response.status_code == 400
+
+
+class TestReminderEndpoint:
+    @pytest.mark.asyncio
+    async def test_send_reminder_maps_failures(self, test_client):
+        missing = await test_client.post("/api/invoices/99999/send-reminder")
+        assert missing.status_code == 404
+
+        invoice_id = (await test_client.post("/api/invoices", json={})).json()["id"]
+        refused = await test_client.post(f"/api/invoices/{invoice_id}/send-reminder")
+        assert refused.status_code == 400
+
+    @pytest.mark.asyncio
+    async def test_client_email_is_checked_when_it_is_typed(self, test_client):
+        bad = await test_client.post("/api/clients", json={"name": "A", "email": "a@b"})
+        assert bad.status_code == 400
+        assert "Invalid email address format" in bad.json()["detail"]
+
+        created = await test_client.post(
+            "/api/clients", json={"name": "A", "email": "a@b.com; c@b.com"}
+        )
+        assert created.status_code == 201
+        client_id = created.json()["id"]
+        changed = await test_client.put(f"/api/clients/{client_id}", json={"email": "nope"})
+        assert changed.status_code == 400
+
+    @pytest.mark.asyncio
+    async def test_a_client_with_an_old_bad_email_stays_editable(self, test_client):
+        import invoice_machine.database as db
+        from invoice_machine.database import Client
+
+        async with db.async_session_maker() as session:
+            client = Client(name="Old", email="see notes")
+            session.add(client)
+            await session.commit()
+            client_id = client.id
+
+        response = await test_client.put(
+            f"/api/clients/{client_id}", json={"name": "New", "email": "see notes"}
+        )
+        assert response.status_code == 200

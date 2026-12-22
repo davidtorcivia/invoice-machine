@@ -151,7 +151,7 @@ async function seed() {
     { amount: 800, method: 'bank_transfer', reference: 'TX-77' },
     cookies,
   );
-  await api(
+  const quote = await api(
     'POST',
     '/api/invoices',
     {
@@ -161,6 +161,12 @@ async function seed() {
     },
     cookies,
   );
+
+  await api('PUT', `/api/invoices/${quote.json?.id}`, { status: 'sent' }, cookies);
+  // Links are only made for an address clients could open; the page itself does not care.
+  await api('PUT', '/api/profile', { app_base_url: 'https://invoices.example.test' }, cookies);
+  const link = await api('POST', `/api/invoices/${quote.json?.id}/client-link`, {}, cookies);
+  const clientPage = new URL(link.json?.url).pathname;
 
   // Enable SMTP so the recurring modal's auto-email option becomes reachable.
   await api(
@@ -174,7 +180,24 @@ async function seed() {
     cookies,
   );
 
-  return { invoiceId, clientId };
+  // A second invoice for a second client, to move between.
+  const other = await api(
+    'POST',
+    '/api/clients',
+    { name: 'Second Client', email: 'second@example.test' },
+    cookies,
+  );
+  const otherClientId = other.json?.id;
+  const otherInvoice = await api(
+    'POST',
+    '/api/invoices',
+    { client_id: otherClientId, items: [{ description: 'Editing', quantity: 1, unit_price: 420 }] },
+    cookies,
+  );
+  const otherInvoiceId = otherInvoice.json?.id;
+  await api('PUT', `/api/invoices/${otherInvoiceId}`, { status: 'sent' }, cookies);
+
+  return { invoiceId, clientId, clientPage, otherClientId, otherInvoiceId };
 }
 
 // ------------------------------------------------------------------- driver
@@ -285,7 +308,7 @@ function check(label, ok, detail = '') {
 
 // ------------------------------------------------------------------- checks
 
-const { invoiceId, clientId } = await seed();
+const { invoiceId, clientId, clientPage, otherClientId, otherInvoiceId } = await seed();
 console.log(`\nDriving ${BASE} with ${chromePath}\n`);
 
 await goto('/login');
@@ -527,6 +550,188 @@ const autoEmail = await evaluate(`(async () => {
 drainEvents();
 check('auto-email option appears once SMTP is configured', autoEmail === 'offered', String(autoEmail));
 
+// ------------------------------------------------------------------- dialogs
+
+/**
+ * A real mouse click at the element's position. element.click() skips hit testing,
+ * so it cannot see that something else is painted on top.
+ */
+async function clickAt(selector) {
+  const point = await evaluate(`(() => {
+    const el = document.querySelector(${JSON.stringify(selector)});
+    if (!el) return null;
+    el.scrollIntoView({ block: 'center' });
+    const box = el.getBoundingClientRect();
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  })()`);
+  if (!point) return false;
+  for (const type of ['mousePressed', 'mouseReleased']) {
+    await send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 }, sessionId);
+  }
+  await sleep(400);
+  return true;
+}
+
+async function pressKey(key, keyCode) {
+  for (const type of ['keyDown', 'keyUp']) {
+    await send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: keyCode }, sessionId);
+  }
+  await sleep(600);
+}
+
+const clickButton = (label, scope = 'document') => `[...${scope}.querySelectorAll('button')]
+  .find((b) => b.textContent.trim().startsWith(${JSON.stringify(label)}))?.click()`;
+const setField = `(selector, value) => {
+  const el = document.querySelector(selector);
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value').set.call(el, value);
+  el.dispatchEvent(new Event(el.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
+}`;
+
+// The backdrop once painted over the dialog, so clicking a field closed it. Only a
+// hard load shows it: a style leaked by /invoices/new hid the bug after a visit there.
+await goto('/recurring');
+await evaluate(clickButton('New Schedule'));
+await sleep(700);
+await clickAt('[role=dialog] #name');
+const scheduleClick = await evaluate(`document.querySelector('[role=dialog]')
+  ? document.activeElement.id : 'the dialog closed'`);
+check('clicking a schedule field keeps its dialog open', scheduleClick === 'name', String(scheduleClick));
+
+// The dialog takes Escape before anything inside it, so closing the list lost the form.
+await evaluate(`document.querySelector('#item-desc-0').focus()`);
+await pressKey('ArrowDown', 40);
+const expanded = `document.querySelector('#item-desc-0')?.getAttribute('aria-expanded')`;
+const pastLines = await evaluate(expanded);
+await pressKey('Escape', 27);
+const afterEscape = await evaluate(expanded);
+check(
+  'Escape closes the past line items, not the dialog around them',
+  pastLines === 'true' && afterEscape === 'false',
+  `${pastLines}, then ${afterEscape}`,
+);
+await evaluate(`(${setField})('#name', 'Empty schedule')`);
+await evaluate(`(${setField})('#client', '${clientId}')`);
+await evaluate(clickButton('Create Schedule'));
+await sleep(600);
+drainEvents();
+check(
+  'a schedule without line items is not saved',
+  await evaluate(`!!document.querySelector('[role=dialog]') && document.querySelector('.toast')?.innerText.includes('line item')`),
+);
+
+await goto(`/invoices/${invoiceId}`);
+await evaluate(clickButton('Record payment'));
+await sleep(700);
+const overlay = await evaluate(`(() => {
+  const dialog = document.querySelector('[role=dialog]');
+  if (!dialog) return 'not open';
+  const box = dialog.getBoundingClientRect();
+  const visible = box.top >= 0 && box.bottom <= innerHeight;
+  return getComputedStyle(dialog.parentElement).position + (visible ? '' : ', outside the window');
+})()`);
+check('the record-payment dialog is an overlay', overlay === 'fixed', String(overlay));
+// A dialog that disables its focused button drops focus to <body>.
+await evaluate('document.activeElement.blur()');
+await pressKey('Escape', 27);
+check('Escape closes a dialog that lost focus', (await evaluate(`!document.querySelector('[role=dialog]')`)) === true);
+
+// Arrow keys change a focused select at once, so passing over Paid recorded a payment.
+await evaluate(`document.querySelector('.status-select').focus()`);
+await pressKey('ArrowDown', 40);
+const picked = await evaluate(`(async () => {
+  const saved = await fetch('/api/invoices/${invoiceId}').then((r) => r.json());
+  return saved.status + (document.querySelector('[role=dialog]') ? ', asks first' : ', no dialog');
+})()`);
+drainEvents();
+check('an arrow key on the status asks before marking paid', picked === 'sent, asks first', String(picked));
+
+// The invoice used to save without the unfinished line, and nobody was told.
+await goto(`/invoices/new?client=${clientId}`);
+const halfFilled = await evaluate(`(async () => {
+  const set = ${setField};
+  set('#item-desc-0', 'Design work');
+  set('#item-price-0', '100');
+  ${clickButton('Add Item')};
+  await new Promise((r) => setTimeout(r, 300));
+  set('#item-desc-1', 'Forgot the price');
+  document.querySelector('form').requestSubmit();
+  await new Promise((r) => setTimeout(r, 1500));
+  return [location.pathname, document.activeElement.id, document.querySelector('.toast')?.innerText].join(' | ');
+})()`);
+drainEvents();
+check(
+  'a half-filled line item blocks saving',
+  /^\/invoices\/new \| item-price-1 \| .*Line 2/s.test(halfFilled),
+  String(halfFilled).replace(/\s+/g, ' '),
+);
+
+// A copy starts as a clean form: the client's defaults must not replace what was
+// copied, and nothing may exist until the form is submitted.
+await goto(`/invoices/${invoiceId}`);
+await evaluate(`[...document.querySelectorAll('.page-actions a')].find((a) => a.textContent.trim() === 'Duplicate')?.click()`);
+await sleep(1500);
+const copied = await evaluate(`(() => {
+  const value = (selector) => document.querySelector(selector)?.value;
+  return [location.search, value('#client'), value('#item-desc-1'), value('#item-price-1'), value('#invoice-number')].join(' | ');
+})()`);
+check(
+  'Duplicate opens a prefilled new invoice',
+  copied === `?from=${invoiceId} | ${clientId} | Hosting | 250.00 | `,
+  String(copied),
+);
+
+// Enter picks the highlighted past line; it must not submit the form around it.
+await evaluate(clickButton('Add Item'));
+await sleep(200);
+await evaluate(`document.querySelector('#item-desc-2').focus()`);
+await send('Input.insertText', { text: 'consult' }, sessionId);
+await sleep(1000);
+await press('ArrowDown', 'ArrowDown', 40);
+await press('Enter', 'Enter', 13);
+const reused = await evaluate(`[
+  location.pathname,
+  document.activeElement.id,
+  document.querySelector('#item-desc-2').value,
+  document.querySelector('#item-price-2').value,
+  document.querySelector('#item-desc-2').getAttribute('aria-expanded'),
+].join(' | ')`);
+drainEvents();
+check(
+  'choosing a past line item fills in its price',
+  reused === '/invoices/new | item-desc-2 | Consulting | 150.00 | false',
+  String(reused),
+);
+
+await evaluate(`document.querySelector('form').requestSubmit()`);
+await sleep(1500);
+const duplicate = await evaluate(`(async () => {
+  const saved = await fetch('/api' + location.pathname).then((r) => r.json());
+  return [saved.id !== ${invoiceId}, saved.status, saved.items?.length, saved.total, saved.amount_paid].join(' | ');
+})()`);
+drainEvents();
+check('saving the copy creates a separate draft', duplicate === 'true | draft | 3 | 1900.00 | 0', String(duplicate));
+
+// The cards are buttons, which do not inherit the theme's text colour by default.
+await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] }, sessionId);
+await send(
+  'Emulation.setDeviceMetricsOverride',
+  { width: 390, height: 844, deviceScaleFactor: 1, mobile: true },
+  sessionId,
+);
+await goto('/invoices');
+const darkText = await evaluate(`(() => {
+  const card = document.querySelector('.invoice-card');
+  if (!card?.offsetParent) return 'no visible invoice card';
+  const texts = [card, ...card.querySelectorAll('*')].filter((el) =>
+    [...el.childNodes].some((node) => node.nodeType === 3 && node.textContent.trim()));
+  const dark = texts.filter((el) =>
+    Math.max(...getComputedStyle(el).color.match(/\\d+/g).slice(0, 3).map(Number)) < 60);
+  return dark.length ? 'near-black: ' + dark.map((el) => el.textContent.trim()).join(', ') : 'readable';
+})()`);
+check('dark mobile invoice cards have readable text', darkText === 'readable', String(darkText).slice(0, 120));
+await send('Emulation.clearDeviceMetricsOverride', {}, sessionId);
+await send('Emulation.setEmulatedMedia', { features: [] }, sessionId);
+
 // ConfirmModal backs every destructive action, so its cancel path is worth a check.
 await goto('/recurring');
 const modal = await evaluate(`(async () => {
@@ -550,6 +755,426 @@ check(
   modal === 'ok' || modal === 'no schedules to exercise',
   String(modal),
 );
+
+// ------------------------------------------------- needs attention and activity
+
+await goto('/dashboard');
+check(
+  'an account with nothing to do says so',
+  await evaluate(`document.body.innerText.includes('Nothing needs attention')`),
+);
+
+// SMTP is off for this, so the reminder fails at once instead of waiting for a mail server.
+const attention = await evaluate(`(async () => {
+  const csrf = document.cookie.match(/csrf_token=([^;]+)/)[1];
+  const call = (method, path, body) => fetch(path, {
+    method,
+    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': decodeURIComponent(csrf) },
+    body: JSON.stringify(body),
+  }).then((r) => r.json());
+  await call('PUT', '/api/settings/smtp', { smtp_enabled: false });
+  const late = await call('POST', '/api/invoices', {
+    client_id: ${clientId}, issue_date: '2025-01-05', payment_terms_days: 10,
+    items: [{ description: 'Late work', quantity: 1, unit_price: 75 }],
+  });
+  await call('PUT', '/api/invoices/' + late.id, { status: 'sent' });
+  return late.id;
+})()`);
+await goto('/dashboard');
+await evaluate(`document.querySelector('button.action').focus()`);
+await press('Enter', 'Enter', 13);
+const reminder = await evaluate(`document.querySelector('#confirm-modal-message')?.innerText`);
+check('a reminder names its recipient before it goes', /smoke@example\.test/.test(reminder), String(reminder));
+await press('Enter', 'Enter', 13);
+await sleep(1500);
+drainEvents();
+const afterFailure = await evaluate(
+  `document.querySelector('.action').textContent.trim() + ' ' + document.activeElement.dataset.invoice`,
+);
+check('a failed reminder becomes a retry and keeps the focus', afterFailure === `Retry ${attention}`, String(afterFailure));
+await goto(`/invoices/${attention}`);
+check(
+  'the failure is in the invoice activity',
+  await evaluate(`document.querySelector('#activity-list').innerText.includes('Reminder failed: SMTP is not enabled')`),
+);
+
+// ------------------------------------------------------- lists and navigation
+
+/** Real key events: a synthetic one does not activate the focused control. */
+async function press(key, code, keyCode) {
+  const event = { key, code, windowsVirtualKeyCode: keyCode, text: key === 'Enter' ? '\r' : undefined };
+  await send('Input.dispatchKeyEvent', { type: 'keyDown', ...event }, sessionId);
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', ...event }, sessionId);
+  await sleep(500);
+}
+
+const pickStatus = `(value) => {
+  const select = document.querySelector('#status-filter');
+  select.value = value;
+  select.dispatchEvent(new Event('change', { bubbles: true }));
+}`;
+
+// A slow response to an earlier filter must not replace the newer one's rows.
+await goto('/invoices');
+const staleList = await evaluate(`(async () => {
+  const realFetch = window.fetch;
+  window.fetch = async (url, init) => {
+    if (String(url).includes('status=sent')) await new Promise((r) => setTimeout(r, 1200));
+    return realFetch(url, init);
+  };
+  const pick = ${pickStatus};
+  pick('sent');
+  await new Promise((r) => setTimeout(r, 100));
+  pick('cancelled');
+  await new Promise((r) => setTimeout(r, 2200));
+  return location.search + ' ' + document.querySelectorAll('tbody tr').length + ' rows';
+})()`);
+drainEvents();
+check('a slow earlier filter is ignored', staleList === '?status=cancelled 0 rows', String(staleList));
+
+const cleared = await evaluate(`(async () => {
+  document.querySelector('.sidebar a[href="/invoices"]').click();
+  await new Promise((r) => setTimeout(r, 1200));
+  return document.querySelector('#status-filter').value + location.search;
+})()`);
+drainEvents();
+check('the sidebar link clears the filters', cleared === '', String(cleared));
+
+const failedLoad = await evaluate(`(async () => {
+  window.fetch = async () => new Response('{"detail":"boom"}', {
+    status: 500, headers: { 'Content-Type': 'application/json' },
+  });
+  (${pickStatus})('draft');
+  await new Promise((r) => setTimeout(r, 800));
+  return document.querySelector('.page-content').innerText;
+})()`);
+drainEvents();
+check(
+  'a failed load offers a retry, not an empty account',
+  /Retry/.test(failedLoad) && !/Create your first|No invoices/.test(failedLoad),
+);
+
+// Enter on a card's Delete button used to bubble and open the client instead.
+await goto('/clients');
+await evaluate(`document.querySelector('.client-card button[title="Delete"]').focus()`);
+await press('Enter', 'Enter', 13);
+drainEvents();
+check(
+  'Enter on a client card Delete button asks to confirm',
+  (await evaluate(`location.pathname + !!document.querySelector('[role=dialog]')`)) === '/clientstrue',
+);
+
+// Unstyled buttons must take the theme's text colour, not the browser's black.
+await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] }, sessionId);
+const buttonColor = await evaluate(`(() => {
+  const button = document.body.appendChild(document.createElement('button'));
+  const same = getComputedStyle(button).color === getComputedStyle(document.body).color;
+  button.remove();
+  return same;
+})()`);
+check('buttons follow the dark theme text colour', buttonColor === true);
+await send('Emulation.setEmulatedMedia', { features: [] }, sessionId);
+
+// 768px is still the full-screen menu.
+await send(
+  'Emulation.setDeviceMetricsOverride',
+  { width: 768, height: 1024, deviceScaleFactor: 1, mobile: false },
+  sessionId,
+);
+await goto('/dashboard');
+const menuOpen = `document.querySelector('.sidebar').classList.contains('open')`;
+const openMenu = `document.querySelector('.mobile-menu').click()`;
+check(
+  'closed mobile menu takes no tab stops',
+  (await evaluate(`getComputedStyle(document.querySelector('.sidebar')).visibility`)) === 'hidden',
+);
+await evaluate(openMenu);
+await sleep(500);
+check('opening the menu moves focus into it', await evaluate(`${menuOpen} && document.querySelector('.sidebar').contains(document.activeElement)`));
+await press('Escape', 'Escape', 27);
+check('Escape closes the mobile menu', (await evaluate(menuOpen)) === false);
+await evaluate(openMenu);
+await evaluate(`document.querySelector('.sidebar a[href="/clients"]').click()`);
+await sleep(1200);
+drainEvents();
+check(
+  'choosing a page closes the mobile menu',
+  (await evaluate(`location.pathname + ${menuOpen}`)) === '/clientsfalse',
+);
+await send('Emulation.clearDeviceMetricsOverride', {}, sessionId);
+
+// ------------------------------------------- one page, one invoice or client
+
+const callApi = `(method, path, body) => fetch(path, {
+  method,
+  headers: {
+    'Content-Type': 'application/json',
+    'X-CSRF-Token': decodeURIComponent(document.cookie.match(/csrf_token=([^;]+)/)[1]),
+  },
+  body: JSON.stringify(body),
+}).then((r) => r.json())`;
+
+/** Follow a link inside the app. goto() reloads it, which hides state that outlives a page. */
+async function follow(path, wait = 1200) {
+  await evaluate(`(() => {
+    const link = document.createElement('a');
+    link.href = ${JSON.stringify(path)};
+    document.querySelector('.page-content').append(link);
+    link.click();
+  })()`);
+  await sleep(wait);
+}
+
+/** Hold back the responses to one address until the next reload. */
+const slowDown = (path, ms) => evaluate(`(() => {
+  const next = window.fetch;
+  window.fetch = async (url, init) => {
+    const response = await next(url, init);
+    if (String(url) === ${JSON.stringify(path)}) await new Promise((r) => setTimeout(r, ${ms}));
+    return response;
+  };
+})()`);
+
+const dialogText = `document.querySelector('[role=dialog]')?.innerText`;
+
+// SvelteKit keeps the page component from one invoice to the next. The dialog stayed open
+// over the other invoice, and Send mailed that one to this one's client.
+for (const label of ['Send Email', 'Record payment', 'Delete']) {
+  await goto(`/invoices/${invoiceId}`);
+  await follow(`/invoices/${otherInvoiceId}`);
+  await evaluate(clickButton(label));
+  await sleep(800);
+  const opened = await evaluate(dialogText);
+  await evaluate('history.back()');
+  await sleep(1200);
+  drainEvents();
+  const left = await evaluate(`[location.pathname, ${dialogText}].join(' ')`);
+  check(
+    `the ${label} dialog closes when Back changes the invoice`,
+    !!opened && left === `/invoices/${invoiceId} `,
+    opened ? String(left).replace(/\s+/g, ' ').slice(0, 120) : 'the dialog never opened',
+  );
+}
+await evaluate(clickButton('Record payment'));
+await sleep(500);
+check(
+  'a dialog opened after Back is about the invoice on screen',
+  (await evaluate(`document.querySelector('#payment-amount')?.value`)) === '950.00',
+);
+
+await goto(`/clients/${clientId}`);
+await follow(`/clients/${otherClientId}`);
+await evaluate(clickButton('Delete Client'));
+await sleep(500);
+await evaluate('history.back()');
+await sleep(1200);
+check(
+  'the delete dialog closes when Back changes the client',
+  (await evaluate(`[location.pathname, ${dialogText}].join(' ')`)) === `/clients/${clientId} `,
+);
+
+// A slow answer for the invoice just left was shown under the next one's address.
+await goto('/invoices');
+await slowDown(`/api/invoices/${invoiceId}`, 1500);
+await follow(`/invoices/${invoiceId}`, 200);
+await follow(`/invoices/${otherInvoiceId}`, 2200);
+const lateLoad = await evaluate(`(async () => {
+  const saved = await fetch('/api' + location.pathname).then((r) => r.json());
+  return document.querySelector('.page-header h1')?.innerText.includes(saved.invoice_number);
+})()`);
+drainEvents();
+check('a late response does not show another invoice', lateLoad === true);
+
+await goto(`/invoices/${attention}`);
+await slowDown(`/api/invoices/${attention}/email-preview`, 1500);
+await evaluate(clickButton('Send reminder'));
+await follow(`/invoices/${invoiceId}`, 2500);
+const lateReminder = await evaluate(dialogText);
+check('a late reminder dialog does not open on another invoice', lateReminder === undefined, lateReminder);
+
+// A save that finishes after the user left took them back to the invoice they had left.
+await goto(`/invoices/${otherInvoiceId}`);
+await follow(`/invoices/${invoiceId}/edit`);
+await slowDown(`/api/invoices/${invoiceId}`, 1500);
+await evaluate(clickButton('Save Changes'));
+await sleep(200);
+await evaluate('history.back()');
+await sleep(2500);
+const afterSave = await evaluate('location.pathname');
+drainEvents();
+check('a late save does not leave the page the user is on', afterSave === `/invoices/${otherInvoiceId}`, afterSave);
+
+// The panel is given two quotes to follow up, because neither can be made a week old here,
+// and a payment for a trashed invoice, which has no page to open.
+await goto('/invoices');
+await slowDown(`/api/invoices/${invoiceId}/email-preview`, 1500);
+await evaluate(`(() => {
+  const real = window.fetch;
+  const json = (body) => new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json' } });
+  const waiting = (id) => ({
+    invoice_id: id, invoice_number: 'Q-' + id, document_type: 'quote', client_name: 'Client ' + id,
+    amount: '10.00', currency_code: 'USD', kind: 'quote_no_response', action: 'follow_up', reason: 'Sent 9 days ago',
+  });
+  const refused = { recipient: 'second@example.test', refused: ['ap@example.test'] };
+  window.fetch = async (url, init) => {
+    if (String(url).endsWith('/analytics/attention')) {
+      return json({
+        total: 3,
+        items: [
+          waiting(${invoiceId}),
+          waiting(${otherInvoiceId}),
+          { ...waiting(0), kind: 'payment_unrecorded', action: 'open', in_trash: true },
+        ],
+      });
+    }
+    if (String(url).endsWith('/send-email')) {
+      window.sent = url + ' to ' + JSON.parse(init.body).recipient_email;
+      return json({ success: true, ...refused });
+    }
+    if (window.sent && String(url).endsWith('/events')) {
+      return json([{ id: 1, type: 'emailed', detail: refused, created_at: '2026-01-02T10:00:00' }]);
+    }
+    return real(url, init);
+  };
+})()`);
+await follow('/dashboard');
+const trashed = await evaluate(`(() => {
+  const row = document.querySelector('.action[data-invoice="0"]').closest('li');
+  return [...row.querySelectorAll('a')].map((a) => a.getAttribute('href')).join(' ');
+})()`);
+check('a payment for a trashed invoice leads to the trash', trashed === '/trash /trash', trashed);
+const followUp = (id) => evaluate(`document.querySelector('.action[data-invoice="${id}"]').click()`);
+await followUp(invoiceId);
+await sleep(300);
+await pressKey('Escape', 27);
+await followUp(otherInvoiceId);
+await sleep(2200);
+await evaluate(clickButton('Send Email', `document.querySelector('[role=dialog]')`));
+await sleep(500);
+const target = await evaluate('window.sent');
+check(
+  'a late preview does not change who an open email goes to',
+  target === `/api/invoices/${otherInvoiceId}/send-email to second@example.test`,
+  String(target),
+);
+const refusal = /Emailed to second@example\.test, but the mail server refused ap@example\.test/;
+const refusedToast = await evaluate(`document.querySelector('.toast')?.innerText`);
+check('a refused address is named after sending', refusal.test(refusedToast), String(refusedToast));
+await follow(`/invoices/${otherInvoiceId}`);
+check(
+  'a refused address is named in the activity',
+  refusal.test(await evaluate(`document.querySelector('#activity-list')?.innerText`)),
+);
+await evaluate(clickButton('Send Email'));
+await sleep(700);
+drainEvents();
+const refusedNotice = await evaluate(`document.querySelector('.already-sent')?.innerText`);
+check(
+  'a refused address is named before sending again',
+  /Already sent to second@example\.test .*refused ap@example\.test/s.test(refusedNotice),
+  String(refusedNotice).trim(),
+);
+
+// ----------------------------------------------------------- settings and notes
+
+// The rates convert into the old currency, so the server drops them. The page kept them
+// and saved them again as rates into the new one.
+await goto('/settings');
+await evaluate(`(${callApi})('PUT', '/api/settings/fx-rates', { rates: { EUR: '1.08' } })`);
+await evaluate(`(${callApi})('PUT', '/api/profile', { default_notes: 'Thank you.' })`);
+await goto('/settings');
+const rates = await evaluate(`(async () => {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const open = async (title) => {
+    const header = [...document.querySelectorAll('button')].find((el) => el.textContent.includes(title));
+    if (header.getAttribute('aria-expanded') !== 'true') header.click();
+    await wait(400);
+  };
+  const save = async () => {
+    [...document.querySelectorAll('button')].find((b) => /^save/i.test(b.textContent.trim()) && !b.disabled).click();
+    await wait(1500);
+  };
+  const set = ${setField};
+  await open('Invoice Defaults');
+  await open('Exchange rates');
+  set('#default-currency', 'GBP');
+  await wait(200);
+  await save();
+  set('#fx-currency', 'CAD');
+  set('#fx-rate', '0.57');
+  await wait(200);
+  ${clickButton('Add')};
+  await wait(200);
+  await save();
+  return JSON.stringify(await fetch('/api/settings/fx-rates').then((r) => r.json()));
+})()`);
+drainEvents();
+check(
+  'a new default currency does not keep the old rates',
+  rates === '{"base_currency_code":"GBP","rates":{"CAD":"0.57"}}',
+  String(rates),
+);
+
+// Leaving the notes out makes the PDF and the client page print the default ones.
+await goto(`/invoices/new?client=${otherClientId}`);
+const removedNotes = await evaluate(`(async () => {
+  const set = ${setField};
+  set('#item-desc-0', 'No notes');
+  set('#item-price-0', '10');
+  document.querySelector('.default-notes-header button').click();
+  await new Promise((r) => setTimeout(r, 300));
+  document.querySelector('form').requestSubmit();
+  await new Promise((r) => setTimeout(r, 1500));
+  return JSON.stringify((await fetch('/api' + location.pathname).then((r) => r.json())).notes);
+})()`);
+check('removed default notes are saved as removed', removedNotes === '""', String(removedNotes));
+await goto(`/invoices/${invoiceId}/edit`);
+check(
+  'the edit form shows the default notes an invoice without its own prints',
+  await evaluate(`document.querySelector('.default-notes-content')?.innerText.includes('Thank you.')`),
+);
+// Settings may arrive after the form. They replaced what had been typed by then.
+await goto('/invoices');
+await slowDown('/api/profile', 1500);
+await follow(`/invoices/${invoiceId}/edit`, 800);
+await evaluate(`(${setField})('textarea[aria-label=Notes]', 'Typed early')`);
+await sleep(1800);
+const typedNotes = await evaluate(`document.querySelector('textarea[aria-label=Notes]')?.value`);
+drainEvents();
+check('late default notes do not replace typed ones', typedNotes === 'Typed early', String(typedNotes));
+
+// Phones: one long word must not make the page scroll sideways.
+await send(
+  'Emulation.setDeviceMetricsOverride',
+  { width: 390, height: 844, deviceScaleFactor: 1, mobile: false },
+  sessionId,
+);
+const tooWide = 'document.documentElement.scrollWidth - innerWidth';
+await evaluate(`(${callApi})('PUT', '/api/invoices/${otherInvoiceId}', { notes: 'https://example.test/' + 'x'.repeat(90) })`);
+await goto(`/invoices/${otherInvoiceId}`);
+const wideNotes = await evaluate(tooWide);
+check('a long link in the notes fits a phone', wideNotes <= 0, `${wideNotes}px too wide`);
+await evaluate(`(() => {
+  const real = window.fetch;
+  window.fetch = async (url, init) => String(url).endsWith('/email-preview')
+    ? new Response(JSON.stringify({ subject: 'Invoice', body: 'https://example.test/pay/' + 'x'.repeat(90) }), {
+        headers: { 'Content-Type': 'application/json' },
+      })
+    : real(url, init);
+})()`);
+await follow('/settings/email-templates', 2500);
+drainEvents();
+const widePreview = await evaluate(`document.querySelector('.preview-body') ? ${tooWide} : 'no preview'`);
+check('a long link in the email preview fits a phone', widePreview <= 0, `${widePreview}px too wide`);
+await send('Emulation.clearDeviceMetricsOverride', {}, sessionId);
+
+// The client page has its own, stricter Content Security Policy, which could block its form.
+await goto(clientPage);
+await evaluate(`document.querySelector('#name').value = 'Smoke Client'`);
+await evaluate(`document.querySelector('form[action$="/accept"] button').click()`);
+await sleep(1000);
+const accepted = await evaluate(`document.querySelector('.status')?.textContent`);
+check('a client can accept a quote on its page', accepted?.includes('Accepted by Smoke Client'), accepted);
 
 drainEvents();
 console.log('');

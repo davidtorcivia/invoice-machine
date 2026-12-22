@@ -108,6 +108,9 @@ jobs:
       - name: Type/Svelte check
         run: npm run check
 
+      - name: Unit tests
+        run: npm run test:unit
+
       - name: Build
         run: npm run build
 
@@ -183,6 +186,32 @@ jobs:
             echo "database is not at head"
             exit 1
           fi
+
+      - name: Check the PDF fonts
+        # Text in a script the image has no font for prints as empty boxes, and
+        # extracting the text still finds it. Only the embedded fonts tell.
+        run: |
+          docker exec -i im-ci python - <<'PY'
+          import datetime
+          from decimal import Decimal
+          from weasyprint import HTML
+          from invoice_machine.database import BusinessProfile, Invoice, InvoiceItem
+          from invoice_machine.pdf.generator import render_invoice_html
+
+          one = Decimal("1.00")
+          invoice = Invoice(
+              invoice_number="CI-1", document_type="invoice", status="sent",
+              issue_date=datetime.date(2026, 1, 5), currency_code="USD", total=one,
+          )
+          item = InvoiceItem(
+              description="ウェブサイト設計 网站设计 한국어 🎉", quantity=one, unit_price=one, total=one
+          )
+          html = render_invoice_html(BusinessProfile(name="CI"), invoice, [item])
+          pdf = HTML(string=html).write_pdf(uncompressed_pdf=True)
+          for font in (b"Inter", b"WenQuanYi", b"Noto-Color-Emoji"):
+              assert b"+" + font in pdf, f"{font.decode()} is not embedded in the PDF"
+              print("embedded:", font.decode())
+          PY
 
       - name: Set up Node
         uses: actions/setup-node@v7

@@ -1,22 +1,31 @@
 <script>
-  import { run } from 'svelte/legacy';
-
+  import { onDestroy, onMount } from 'svelte';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
   import { invoicesApi, paymentsApi } from '#lib/api.js';
-  import { toast } from '#lib/stores.js';
+  import { formatCurrency, localToday, toast } from '#lib/stores.js';
   import Header from '#lib/components/Header.svelte';
   import ConfirmModal from '#lib/components/ConfirmModal.svelte';
+  import InvoiceActivityCard from '#lib/components/invoices/InvoiceActivityCard.svelte';
   import InvoiceClientCard from '#lib/components/invoices/InvoiceClientCard.svelte';
   import InvoiceConversionLinkCard from '#lib/components/invoices/InvoiceConversionLinkCard.svelte';
   import InvoiceDetailHeader from '#lib/components/invoices/InvoiceDetailHeader.svelte';
   import InvoiceEmailSender from '#lib/components/invoices/InvoiceEmailSender.svelte';
   import InvoiceLineItemsSummaryCard from '#lib/components/invoices/InvoiceLineItemsSummaryCard.svelte';
-  import InvoicePayOnlineCard from '#lib/components/invoices/InvoicePayOnlineCard.svelte';
+  import InvoiceClientLinkCard from '#lib/components/invoices/InvoiceClientLinkCard.svelte';
   import InvoicePaymentsCard from '#lib/components/invoices/InvoicePaymentsCard.svelte';
+  import InvoiceReminderSender from '#lib/components/invoices/InvoiceReminderSender.svelte';
   import InvoiceSidebarDetailsCard from '#lib/components/invoices/InvoiceSidebarDetailsCard.svelte';
   import InvoiceStatusBanner from '#lib/components/invoices/InvoiceStatusBanner.svelte';
+  import QuoteResponseCard from '#lib/components/invoices/QuoteResponseCard.svelte';
   import RecordPaymentModal from '#lib/components/invoices/RecordPaymentModal.svelte';
+
+  // Fixed for this page's lifetime: +layout.svelte starts the next invoice afresh, and a
+  // request still running when the user moves on must not pick up the new id.
+  const invoiceId = page.params.id || '';
+
+  let left = false;
+  onDestroy(() => (left = true));
 
   let invoice = $state(/** @type {import('#lib/types.js').Invoice|null} */ (null));
   let items = $state([]);
@@ -27,21 +36,29 @@
   let showConvertModal = $state(false);
   let converting = $state(false);
   let emailSender = $state(/** @type {any} */ (null));
+  let reminderSender = $state(/** @type {any} */ (null));
+  let activityCard = $state(/** @type {any} */ (null));
   let payments = $state([]);
   let showRecordPaymentModal = $state(false);
   let savingPayment = $state(false);
   let paymentsBusy = $state(false);
   let deletePaymentTarget = $state(/** @type {any} */ (null));
+  let savingStatus = $state(false);
+  let pickedStatus = $state('');
 
   async function loadInvoice() {
-    loading = true;
+    // A refresh keeps the page up: swapping it for a spinner would lose the scroll
+    // position and the focused control.
+    if (!invoice) loading = true;
     try {
       const data = await invoicesApi.get(invoiceId);
       invoice = data;
       items = data.items || [];
+      // Not there yet on the first load, when the card loads itself.
+      activityCard?.reload();
       await loadPayments();
     } catch (error) {
-      toast.error(error.message || 'Failed to load invoice');
+      if (!left) toast.error(error.message || 'Failed to load invoice');
     } finally {
       loading = false;
     }
@@ -114,13 +131,44 @@
   }
 
   async function updateStatus(status) {
+    if (savingStatus) return;
+    savingStatus = true;
     try {
       await invoicesApi.update(invoiceId, { status });
-      toast.success(`Invoice marked as ${status}`);
+      toast.success(`${documentLabel} marked as ${status}`);
       await loadInvoice();
     } catch (error) {
       toast.error(error.message || 'Failed to update status');
+    } finally {
+      savingStatus = false;
     }
+  }
+
+  // A focused select changes on every arrow key, so passing over Paid would record a
+  // payment. The buttons beside it are deliberate and are not confirmed.
+  function pickStatus(status) {
+    if (status === invoice?.status) return;
+    if (['paid', 'cancelled'].includes(status) || invoice?.status === 'paid') {
+      pickedStatus = status;
+    } else {
+      updateStatus(status);
+    }
+  }
+
+  function describePickedStatus() {
+    const change = `Mark ${documentLabel.toLowerCase()} #${invoice?.invoice_number} as ${pickedStatus}?`;
+    if (pickedStatus === 'paid' && Number(invoice?.amount_due) > 0) {
+      return `${change} This records a payment of ${formatCurrency(invoice?.amount_due, invoice?.currency_code)} received today.`;
+    }
+    if (invoice?.status === 'paid' && payments.some((payment) => payment.method === 'system_mark_paid')) {
+      return `${change} The payment added when it was marked paid will be removed. Payments you recorded yourself are kept.`;
+    }
+    return change;
+  }
+
+  async function confirmPickedStatus() {
+    await updateStatus(pickedStatus);
+    pickedStatus = '';
   }
 
   function openDeleteModal() {
@@ -131,10 +179,10 @@
     deleting = true;
     try {
       await invoicesApi.delete(invoiceId);
-      toast.success('Invoice moved to trash');
-      goto('/invoices');
+      toast.success(`${documentLabel} moved to trash`);
+      if (!left) goto('/invoices');
     } catch (error) {
-      toast.error(error.message || 'Failed to delete invoice');
+      toast.error(error.message || `Failed to delete ${documentLabel.toLowerCase()}`);
     } finally {
       deleting = false;
     }
@@ -155,7 +203,7 @@
       // a record of exactly what the client accepted.
       const created = await invoicesApi.convertQuote(invoiceId);
       toast.success(`Created invoice ${created.invoice_number}`);
-      await goto(`/invoices/${created.id}`);
+      if (!left) await goto(`/invoices/${created.id}`);
     } catch (error) {
       toast.error(error.message || 'Failed to convert quote');
     } finally {
@@ -168,12 +216,17 @@
     showConvertModal = false;
   }
 
-  let invoiceId = $derived(page.params.id || '');
-  run(() => {
-    if (invoiceId) loadInvoice();
-  });
+  onMount(loadInvoice);
+
   let isQuote = $derived(invoice?.document_type === 'quote');
   let documentLabel = $derived(isQuote ? 'Quote' : 'Invoice');
+  let canRemind = $derived(
+    !!invoice &&
+      !isQuote &&
+      ['sent', 'overdue'].includes(invoice.status) &&
+      Number(invoice.amount_due) > 0 &&
+      (invoice.is_overdue || (!!invoice.due_date && invoice.due_date <= localToday()))
+  );
 </script>
 
 <Header title={invoice ? `${documentLabel} #${invoice.invoice_number}` : 'Invoice'} />
@@ -192,33 +245,26 @@
       ongeneratepdf={generatePdf}
       ondownloadpdf={downloadPdf}
       onsendemail={() => emailSender?.open()}
+      onsendreminder={canRemind ? () => reminderSender?.open() : undefined}
     />
 
     <div class="invoice-layout">
-      <div class="invoice-main">
+      <div class="invoice-lead">
         <InvoiceStatusBanner
-          status={invoice.status}
+          {invoice}
           {isQuote}
-          onstatuschange={(detail) => updateStatus(detail)}
+          busy={savingStatus}
+          onstatuschange={updateStatus}
+          onstatuspick={pickStatus}
           onconvert={openConvertModal}
           ondelete={openDeleteModal}
         />
-        <InvoiceClientCard {invoice} />
-        <InvoiceLineItemsSummaryCard {invoice} {items} />
-
-        {#if invoice.notes}
-          <div class="card">
-            <div class="card-header">
-              <h3 class="card-title">Notes</h3>
-            </div>
-            <p class="notes-text">{invoice.notes}</p>
-          </div>
+        {#if isQuote}
+          <QuoteResponseCard {invoice} />
         {/if}
       </div>
 
       <div class="invoice-sidebar">
-        <InvoiceSidebarDetailsCard {invoice} {documentLabel} {isQuote} />
-
         {#if !isQuote}
           <InvoicePaymentsCard
             {payments}
@@ -230,11 +276,29 @@
             onrecord={() => (showRecordPaymentModal = true)}
             ondelete={(detail) => (deletePaymentTarget = detail)}
           />
-
-          <InvoicePayOnlineCard {invoiceId} {invoice} onupdated={loadInvoice} />
         {/if}
 
-        <InvoiceConversionLinkCard {invoice} />
+        <InvoiceClientLinkCard {invoice} {isQuote} onupdated={loadInvoice} />
+
+        <div class="invoice-meta">
+          <InvoiceActivityCard bind:this={activityCard} {invoice} />
+          <InvoiceSidebarDetailsCard {invoice} {documentLabel} {isQuote} />
+          <InvoiceConversionLinkCard {invoice} />
+        </div>
+      </div>
+
+      <div class="invoice-main">
+        <InvoiceClientCard {invoice} />
+        <InvoiceLineItemsSummaryCard {invoice} {items} />
+
+        {#if invoice.notes}
+          <div class="card">
+            <div class="card-header">
+              <h3 class="card-title">Notes</h3>
+            </div>
+            <p class="notes-text">{invoice.notes}</p>
+          </div>
+        {/if}
       </div>
     </div>
   {:else}
@@ -260,6 +324,19 @@
   loading={deleting}
   onConfirm={confirmDelete}
   onCancel={cancelDelete}
+/>
+
+<ConfirmModal
+  show={!!pickedStatus}
+  title="Change status"
+  message={describePickedStatus()}
+  confirmText="Mark as {pickedStatus}"
+  cancelText="Cancel"
+  variant={pickedStatus === 'paid' ? 'primary' : 'warning'}
+  icon={pickedStatus === 'paid' ? 'check' : 'warning'}
+  loading={savingStatus}
+  onConfirm={confirmPickedStatus}
+  onCancel={() => (pickedStatus = '')}
 />
 
 <ConfirmModal
@@ -300,10 +377,11 @@
 <InvoiceEmailSender
   bind:this={emailSender}
   {invoiceId}
-  {invoice}
   {documentLabel}
-  onsent={loadInvoice}
+  onattempt={loadInvoice}
 />
+
+<InvoiceReminderSender bind:this={reminderSender} {invoice} onattempt={loadInvoice} />
 
 <style>
   .page-content {
@@ -351,17 +429,31 @@
 
   .invoice-layout {
     display: grid;
-    grid-template-columns: 1fr 320px;
+    grid-template-columns: minmax(0, 1fr) 320px;
+    grid-template-rows: auto 1fr;
+    grid-template-areas:
+      'lead sidebar'
+      'main sidebar';
     gap: var(--space-6);
   }
 
+  .invoice-lead {
+    grid-area: lead;
+  }
+
   .invoice-main {
+    grid-area: main;
     display: flex;
     flex-direction: column;
     gap: var(--space-6);
   }
 
   .invoice-sidebar {
+    grid-area: sidebar;
+  }
+
+  .invoice-sidebar,
+  .invoice-meta {
     display: flex;
     flex-direction: column;
     gap: var(--space-6);
@@ -369,17 +461,24 @@
 
   .notes-text {
     white-space: pre-line;
+    overflow-wrap: anywhere;
     color: var(--color-text-secondary);
     line-height: 1.6;
   }
 
   @media (max-width: 1024px) {
+    /* What is owed and how to settle it come first; the reference details go last. */
     .invoice-layout {
-      grid-template-columns: 1fr;
+      display: flex;
+      flex-direction: column;
     }
 
     .invoice-sidebar {
-      order: -1;
+      display: contents;
+    }
+
+    .invoice-meta {
+      order: 1;
     }
   }
 

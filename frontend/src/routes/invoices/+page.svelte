@@ -1,13 +1,14 @@
 <script>
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
-  import { goto } from '$app/navigation';
+  import { afterNavigate, goto } from '$app/navigation';
   import { page } from '$app/state';
   import { invoicesApi, clientsApi } from '#lib/api.js';
   import { toast } from '#lib/stores.js';
   import Header from '#lib/components/Header.svelte';
   import Icon from '#lib/components/Icons.svelte';
   import ConfirmModal from '#lib/components/ConfirmModal.svelte';
+  import LoadError from '#lib/components/LoadError.svelte';
   import InvoiceBulkActionBar from '#lib/components/invoices/InvoiceBulkActionBar.svelte';
   import InvoiceCards from '#lib/components/invoices/InvoiceCards.svelte';
   import InvoiceFiltersBar from '#lib/components/invoices/InvoiceFiltersBar.svelte';
@@ -16,6 +17,8 @@
   import {
     getBulkActionLabel,
     getBulkActionMessage,
+    getBulkResultMessage,
+    isBulkEligible,
     sortOptions,
     statusConfig,
     yearOptions
@@ -24,6 +27,10 @@
   let invoices = $state([]);
   let clients = $state([]);
   let loading = $state(true);
+  let loadError = $state(false);
+  let loadSeq = 0;
+  /** Query string of the rows on screen; null until a load succeeds. */
+  let loadedQuery = /** @type {string|null} */ (null);
   let filterStatus = $state('');
   // string|number: empty string when unset, or the numeric id/year the <select>
   // binds from its option values.
@@ -62,8 +69,8 @@
   let pageEnd = $derived(pagination.total === 0 ? 0 : Math.min(pagination.total, pageStart + invoices.length - 1));
   let allSelected = $derived(invoices.length > 0 && selectedIds.size === invoices.length);
   let selectedInvoices = $derived(invoices.filter((invoice) => selectedIds.has(invoice.id)));
-  let canMarkSent = $derived(selectedInvoices.some((invoice) => invoice.status === 'draft'));
-  let canMarkPaid = $derived(selectedInvoices.some((invoice) => invoice.document_type !== 'quote' && ['sent', 'overdue'].includes(invoice.status)));
+  let canMarkSent = $derived(selectedInvoices.some((invoice) => isBulkEligible('mark_sent', invoice)));
+  let canMarkPaid = $derived(selectedInvoices.some((invoice) => isBulkEligible('mark_paid', invoice)));
   let hasFilters = $derived(Boolean(filterStatus || filterClient || filterDocumentType || filterYear || filterFromDate || filterToDate));
 
   onMount(async () => {
@@ -73,6 +80,20 @@
     // Clients populate the filter dropdown and never change as you page/sort/filter
     // invoices, so fetch them once here instead of on every loadData().
     await Promise.all([loadClients(), loadData()]);
+  });
+
+  // Leaving the page abandons its load, whose syncUrl() would otherwise
+  // navigate the next page.
+  onDestroy(() => loadSeq++);
+
+  // The sidebar link and back/forward change the URL without remounting the page.
+  afterNavigate(({ type, to }) => {
+    // onMount handles the first load. Our own syncUrl() is a goto to the query
+    // just loaded, and must not undo a filter picked since.
+    if (type === 'enter' || (type === 'goto' && to?.url.search === loadedQuery)) return;
+    const before = viewQuery();
+    hydrateFromUrl();
+    if (viewQuery() !== before) loadData();
   });
 
   function hydrateFromUrl() {
@@ -89,7 +110,8 @@
     currentPage = Number(p.get('page')) || 1;
   }
 
-  function syncUrl() {
+  /** The filter, sort and page state as a query string, empty for the defaults. */
+  function viewQuery() {
     const p = new URLSearchParams();
     if (filterStatus) p.set('status', filterStatus);
     if (filterClient) p.set('client', String(filterClient));
@@ -101,7 +123,13 @@
     if (sortDir !== 'desc') p.set('sort_dir', sortDir);
     if (currentPage > 1) p.set('page', String(currentPage));
     const qs = p.toString();
-    goto(qs ? `?${qs}` : page.url.pathname, {
+    return qs ? `?${qs}` : '';
+  }
+
+  function syncUrl() {
+    const query = viewQuery();
+    if (query === page.url.search) return;
+    goto(query || page.url.pathname, {
       replace: true,
       reset: false
     });
@@ -117,7 +145,12 @@
   }
 
   async function loadData() {
+    // Only the newest request may touch the page: a slow earlier response would
+    // show rows that do not match the filters.
+    const seq = ++loadSeq;
+    const query = viewQuery();
     loading = true;
+    loadError = false;
     clearSelection();
     try {
       const params = {
@@ -139,6 +172,7 @@
       }
 
       const invoicesData = await invoicesApi.listPaginated(params);
+      if (seq !== loadSeq) return;
 
       invoices = invoicesData.items || [];
       pagination = invoicesData.pagination || pagination;
@@ -149,12 +183,17 @@
         await loadData();
         return;
       }
+      loadedQuery = viewQuery();
       // Reflect the loaded view in the URL.
       syncUrl();
     } catch (error) {
+      if (seq !== loadSeq) return;
+      // A failed refresh keeps the rows it was refreshing; rows of another
+      // filter would be the wrong list.
+      loadError = query !== loadedQuery;
       toast.error(error.message || 'Failed to load invoices');
     } finally {
-      loading = false;
+      if (seq === loadSeq) loading = false;
     }
   }
 
@@ -244,15 +283,16 @@
 
     bulkActionLoading = true;
     try {
-      const result = await invoicesApi.bulkAction(bulkAction, Array.from(selectedIds));
+      const eligible = selectedInvoices.filter((invoice) => isBulkEligible(bulkAction, invoice));
+      const result = await invoicesApi.bulkAction(bulkAction, eligible.map((invoice) => invoice.id));
+      const message = getBulkResultMessage(bulkAction, result, selectedInvoices.length - eligible.length);
 
-      if (result.failed === 0) {
-        const pastTense = { mark_sent: 'marked as sent', mark_paid: 'marked as paid', delete: 'deleted' };
-        toast.success(`Successfully ${pastTense[bulkAction] || 'updated'} ${result.successful} invoice${result.successful !== 1 ? 's' : ''}`);
-      } else if (result.successful > 0) {
-        toast.info(`${result.successful} updated, ${result.failed} failed`);
+      if (result.successful === 0) {
+        toast.error(message);
+      } else if (result.failed > 0) {
+        toast.info(message);
       } else {
-        toast.error('Failed to update invoices');
+        toast.success(message);
       }
 
       showBulkModal = false;
@@ -316,12 +356,14 @@
   <div class="page-header">
     <div class="page-header-text">
       <h1>Invoices</h1>
-      <p class="page-subtitle">
-        {pagination.total} invoice{pagination.total !== 1 ? 's' : ''}
-        {#if pagination.total_pages > 1}
-          - Page {pagination.page} of {pagination.total_pages}
-        {/if}
-      </p>
+      {#if !loadError}
+        <p class="page-subtitle">
+          {pagination.total} invoice{pagination.total !== 1 ? 's' : ''}
+          {#if pagination.total_pages > 1}
+            &middot; page {pagination.page} of {pagination.total_pages}
+          {/if}
+        </p>
+      {/if}
     </div>
     <a href="/invoices/new" class="btn btn-primary">
       <Icon name="plus" size="sm" />
@@ -352,6 +394,8 @@
     <div class="loading-container">
       <div class="spinner"></div>
     </div>
+  {:else if loadError}
+    <LoadError message="Couldn't load invoices." onretry={loadData} />
   {:else if invoices.length > 0}
     <InvoiceTable
       {invoices}
@@ -372,7 +416,6 @@
       {invoices}
       {selectedIds}
       {statusConfig}
-      onnavigate={(detail) => goto(`/invoices/${detail}`)}
       ontoggleselect={(detail) => toggleSelect(detail)}
       ondelete={(detail) => openDeleteModal(detail)}
       onmarkpaid={(detail) => markAsPaid(detail)}
@@ -380,22 +423,26 @@
 
     <Pagination {pageStart} {pageEnd} {pagination} {loading} noun="invoice" onpagechange={(detail) => changePage(detail)} />
   {:else}
-    <div class="empty-state">
+    <div class="card empty-state">
       <div class="empty-state-icon">
         <Icon name="invoice" size="xl" />
       </div>
       <div class="empty-state-title">No invoices found</div>
       <div class="empty-state-description">
         {#if hasFilters}
-          Try adjusting your filters or create a new invoice.
+          Nothing matches the current filters.
         {:else}
           Create your first invoice to get started.
         {/if}
       </div>
-      <button class="btn btn-primary mt-6" onclick={() => goto('/invoices/new')}>
-        <Icon name="plus" size="sm" />
-        Create Invoice
-      </button>
+      {#if hasFilters}
+        <button class="btn btn-secondary mt-6" onclick={clearAllFilters}>Clear filters</button>
+      {:else}
+        <a class="btn btn-primary mt-6" href="/invoices/new">
+          <Icon name="plus" size="sm" />
+          Create Invoice
+        </a>
+      {/if}
     </div>
   {/if}
 </div>
@@ -411,7 +458,7 @@
 <ConfirmModal
   show={showBulkModal}
   title={bulkAction === 'delete' ? 'Delete Invoices' : 'Confirm Bulk Action'}
-  message={getBulkActionMessage(bulkAction, selectedInvoices, selectedIds.size)}
+  message={getBulkActionMessage(bulkAction, selectedInvoices)}
   confirmText={getBulkActionLabel(bulkAction)}
   cancelText="Cancel"
   variant={bulkAction === 'delete' ? 'danger' : 'primary'}
@@ -433,70 +480,3 @@
   onConfirm={confirmDelete}
   onCancel={cancelDelete}
 />
-
-<style>
-  .page-content {
-    padding: var(--space-8);
-    max-width: 1400px;
-  }
-
-  .page-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    margin-bottom: var(--space-6);
-    gap: var(--space-4);
-  }
-
-  .page-header h1 {
-    font-size: 1.5rem;
-    font-weight: 600;
-    color: var(--color-text);
-    margin: 0;
-  }
-
-  .page-subtitle {
-    color: var(--color-text-secondary);
-    font-size: 0.875rem;
-    margin: var(--space-1) 0 0 0;
-  }
-
-  .loading-container {
-    display: flex;
-    justify-content: center;
-    padding: var(--space-12);
-  }
-
-  .spinner {
-    width: 32px;
-    height: 32px;
-    border: 3px solid var(--color-border);
-    border-top-color: var(--color-primary);
-    border-radius: 50%;
-    animation: spin 0.75s linear infinite;
-  }
-
-  .empty-state {
-    text-align: center;
-    padding: var(--space-12);
-    background: var(--color-bg-elevated);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-xl);
-  }
-
-  .empty-state-icon {
-    color: var(--color-text-tertiary);
-    margin-bottom: var(--space-4);
-  }
-
-  .empty-state-title {
-    font-size: 1.25rem;
-    font-weight: 600;
-    color: var(--color-text);
-    margin-bottom: var(--space-2);
-  }
-
-  .empty-state-description {
-    color: var(--color-text-secondary);
-  }
-</style>

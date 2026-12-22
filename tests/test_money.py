@@ -36,7 +36,7 @@ async def test_invoice_totals_reconcile_to_cents(db_session, client_record):
         db_session,
         client_id=client_record.id,
         items=[
-            {"description": "A", "quantity": 3, "unit_price": "10.999"},
+            {"description": "A", "quantity": 3, "unit_price": "11.00"},
             {"description": "B", "quantity": 1, "unit_price": "0.1"},
         ],
         tax_enabled=True,

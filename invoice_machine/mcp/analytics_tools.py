@@ -8,13 +8,43 @@ from decimal import Decimal
 from mcp.server.mcpserver.exceptions import ToolError
 
 from invoice_machine.service import analytics as analytics_service
+from invoice_machine.service.attention import DEFAULT_ITEMS, needs_attention
 from invoice_machine.service.clients import ClientService
 from invoice_machine.service.common import format_currency, format_quantity, quantize_money
 from invoice_machine.service.invoices import InvoiceService
-from invoice_machine.utils import utc_now
+from invoice_machine.service.line_history import past_line_items
+from invoice_machine.service.reminders import business_today
 
 from .annotations import READ_ONLY
 from .context import get_session, mcp
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def get_needs_attention(limit: int = DEFAULT_ITEMS) -> dict:
+    """
+    List the invoices and quotes that need something done, most pressing first.
+
+    Covers online payments that could not be recorded, failed emails, accepted quotes
+    to convert, overdue invoices (with or without a client email address), forgotten
+    drafts, quotes with no answer after a week, and recent refusals. A document appears
+    once, for its most pressing reason.
+
+    Each item has a `reason` and an `action`: send_reminder (send_invoice_reminder),
+    send_email or follow_up (send_invoice_email), convert (convert_quote_to_invoice),
+    add_email (update_client), review or open (look at it first). `total` counts
+    everything, so say so when it is more than the items returned. Never add up
+    amounts in different currencies.
+
+    For the kind payment_unrecorded, `amount` is what the client paid through Stripe.
+    The owner has to refund it there or record it. The item goes away once a payment is
+    recorded on that invoice, or after 30 days. `in_trash` means the invoice must be
+    restored before it can be opened.
+
+    Args:
+        limit: Maximum items to return (default 50, up to 100)
+    """
+    async with get_session() as session:
+        return await needs_attention(session, limit)
 
 
 @mcp.tool(annotations=READ_ONLY)
@@ -29,15 +59,22 @@ async def get_revenue_summary(
     Outstanding and overdue are point-in-time across all invoices; overdue
     counts "sent" invoices past their due date.
 
+    "paid" is everything paid so far on invoices ISSUED in the period, "received"
+    is payments DATED in it. Use received for income in a tax year or month.
+
+    Neither counts payments on cancelled, draft or trashed invoices. Money kept from a
+    cancelled job, such as a deposit, is income to add by hand; the payments CSV
+    (export_csv) lists the payments on cancelled and draft invoices.
+
     Args:
         from_date: Start date (ISO format, defaults to start of current year)
-        to_date: End date (ISO format, defaults to today)
+        to_date: End date (ISO format, defaults to today in the business timezone)
         group_by: How to group breakdown - "month", "quarter", or "year"
     """
     if group_by not in ("month", "quarter", "year"):
         raise ValueError('group_by must be "month", "quarter", or "year"')
     async with get_session() as session:
-        today = utc_now().date()
+        today = await business_today(session)
         from_date_parsed = date.fromisoformat(from_date) if from_date else date(today.year, 1, 1)
         to_date_parsed = date.fromisoformat(to_date) if to_date else today
         return await analytics_service.revenue_summary(
@@ -71,6 +108,8 @@ async def get_client_invoice_context(
     """
     Get recent invoice history for a client, to draft new invoices matching
     their previous rates, descriptions, and payment terms.
+
+    For the latest price of one kind of work, use find_past_line_items.
     """
     async with get_session() as session:
         client = await ClientService.get_client(session, client_id)
@@ -136,6 +175,32 @@ async def get_client_invoice_context(
 
 
 @mcp.tool(annotations=READ_ONLY)
+async def find_past_line_items(
+    query: str = "",
+    client_id: int | None = None,
+    currency_code: str | None = None,
+    limit: int = 20,
+) -> list[dict]:
+    """
+    Find line items billed or quoted before, with the latest price of each.
+
+    Use it to price new work consistently. The client's own lines come first at the
+    price they were last charged; same_client is false for a rate another client pays.
+
+    Args:
+        query: Words the description must contain; empty lists the most recent
+        client_id: Client the new document is for
+        currency_code: Currency of the new document (default: the client's, then the
+            business default). Prices in other currencies are never returned.
+        limit: Maximum lines to return (1-50)
+    """
+    async with get_session() as session:
+        return await past_line_items(
+            session, query=query, client_id=client_id, currency_code=currency_code, limit=limit
+        )
+
+
+@mcp.tool(annotations=READ_ONLY)
 async def get_consolidated_summary(
     from_date: str | None = None,
     to_date: str | None = None,
@@ -146,7 +211,8 @@ async def get_consolidated_summary(
     Every other money figure in this app is reported per-currency and never
     summed across currencies. This opt-in view converts each invoice using the
     exchange rate captured on it at issue time, and reports coverage: invoices
-    with no recorded rate are EXCLUDED from the totals and counted separately,
+    with no recorded rate, or a rate into a previous default currency, are
+    EXCLUDED from the totals and counted separately,
     so a partial roll-up is never mistaken for a complete one. Check
     `coverage.complete` before quoting these numbers as a full picture.
 

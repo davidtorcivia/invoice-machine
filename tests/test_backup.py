@@ -331,6 +331,86 @@ class TestS3Upload:
                 assert call_args[0][2] == "invoice-machine-backups/test.db.gz"
 
 
+class TestS3Listing:
+    """What the bucket listing returns is what cleanup may delete."""
+
+    def _service(self, tmp_path, objects, prefix="backups"):
+        client = MagicMock()
+
+        def paginate(**query):
+            matching = [o for o in objects if o["Key"].startswith(query["Prefix"])]
+            # Two per page, so anything reading one page misses the rest.
+            for start in range(0, len(matching), 2):
+                yield {"Contents": matching[start : start + 2]}
+
+        client.get_paginator.return_value.paginate.side_effect = paginate
+        service = BackupService(
+            backup_dir=tmp_path,
+            retention_days=30,
+            s3_config={"enabled": True, "bucket": "b", "prefix": prefix},
+        )
+        service._s3_client = lambda: client
+        return service, client
+
+    def _object(self, key, days_old=90):
+        return {"Key": key, "Size": 1, "LastModified": datetime.now(UTC) - timedelta(days=days_old)}
+
+    def test_cleanup_deletes_only_this_apps_backups_across_every_page(self, tmp_path):
+        ours = [f"backups/invoice_machine_backup_{n}.tar.gz" for n in range(5)]
+        others = [
+            "backups/photos.zip",
+            "backups/2019/invoice_machine_backup_x.tar.gz",
+            "backups-staging/invoice_machine_backup_1.tar.gz",
+        ]
+        recent = self._object("backups/invoice_machine_backup_new.tar.gz", days_old=1)
+        service, client = self._service(
+            tmp_path, [*(self._object(key) for key in [*ours, *others]), recent]
+        )
+
+        assert service._cleanup_s3_backups(datetime.now(UTC) - timedelta(days=30)) == 5
+        assert [call.kwargs["Key"] for call in client.delete_object.call_args_list] == ours
+
+    def test_listing_ignores_a_neighbouring_prefix(self, tmp_path):
+        service, _ = self._service(
+            tmp_path,
+            [
+                self._object("backups/invoice_machine_backup_1.tar.gz"),
+                self._object("backups-staging/invoice_machine_backup_2.tar.gz"),
+            ],
+        )
+        assert [b["filename"] for b in service.list_s3_backups()] == [
+            "invoice_machine_backup_1.tar.gz"
+        ]
+
+    def test_a_null_prefix_means_the_default(self, tmp_path):
+        """A cleared field is stored as null and used to become a "None/" folder."""
+        service, client = self._service(tmp_path, [], prefix=None)
+        service._upload_to_s3(tmp_path / "x", "x.tar.gz")
+        assert client.upload_file.call_args[0][2] == "invoice-machine-backups/x.tar.gz"
+
+    def test_a_missing_object_is_file_not_found(self, tmp_path):
+        from botocore.exceptions import ClientError
+
+        service, client = self._service(tmp_path, [])
+        client.download_file.side_effect = ClientError({"Error": {"Code": "404"}}, "HeadObject")
+        with pytest.raises(FileNotFoundError):
+            service.download_from_s3("invoice_machine_backup_1.tar.gz")
+
+
+class TestPreRestoreCopies:
+    def test_they_are_listed_but_do_not_count_as_a_backup(self, tmp_path):
+        """The only way back from a wrong restore must be visible."""
+        now = datetime.now(UTC)
+        (tmp_path / f"pre_restore_{now:%Y%m%d_%H%M%S}.db").write_bytes(b"x")
+        service = BackupService(backup_dir=tmp_path)
+
+        assert [b["pre_restore"] for b in service.list_backups()] == [True]
+        assert service.newest_backup_at() is None
+
+        (tmp_path / _backup_filename(now)).write_bytes(b"x")
+        assert service.newest_backup_at() is not None
+
+
 class TestRetentionCleanup:
     """Tests for backup retention cleanup."""
 

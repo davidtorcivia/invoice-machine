@@ -123,7 +123,7 @@
             <span>{describeOffset(offset)}</span>
             <button
               type="button"
-              class="btn-danger-text"
+              class="btn btn-ghost btn-sm btn-danger-text"
               onclick={() => removeOffset(offset)}
               aria-label="Remove reminder {describeOffset(offset)}"
             >Remove</button>

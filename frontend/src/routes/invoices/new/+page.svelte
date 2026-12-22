@@ -2,10 +2,11 @@
   import { run, preventDefault } from 'svelte/legacy';
 
   import { onMount, tick } from 'svelte';
-  import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { clientsApi, invoicesApi, profileApi } from '#lib/api.js';
   import { buildClientPayload, createClientDraft } from '#lib/clients/config.js';
+  import { createLineItem, focusLineItem, lineItemDraft, readLineItems } from '#lib/invoices/lineItems.js';
+  import { usesDefaultNotes } from '#lib/invoices/notes.js';
   import { parseJsonArray, stringifyJsonArray } from '#lib/json.js';
   import { localToday, toast } from '#lib/stores.js';
   import { createUnsavedGuard } from '#lib/unsavedGuard.js';
@@ -23,14 +24,13 @@
   /**
    * @typedef {{ id: string, name: string, instructions?: string }} PaymentMethod
    * @typedef {{ id: number|string, name?: string, business_name?: string, preferred_currency?: string, payment_terms_days?: number, tax_enabled?: boolean | null, tax_rate?: string|number, tax_name?: string }} ClientSummary
-   * @typedef {{ description: string, quantity: number, unit_price: string, unit_type: string }} InvoiceItemDraft
    * @typedef {{ name: string, business_name: string, email: string, phone: string, address_line1: string, city: string, state: string, postal_code: string, payment_terms_days: string | number }} NewClientDraft
    */
 
   /** @type {ClientSummary[]} */
   let clients = $state([]);
   let profile = $state(/** @type {import('#lib/types.js').BusinessProfile|null} */ (null));
-  let loading = $state(false);
+  let loading = $state(true);
   let saving = $state(false);
 
   /** @type {number|''} */
@@ -51,8 +51,8 @@
   let taxRate = $state('');
   let taxName = $state('Tax');
 
-  /** @type {InvoiceItemDraft[]} */
-  let items = $state([{ description: '', quantity: 1, unit_price: '', unit_type: 'qty' }]);
+  /** @type {import('#lib/invoices/lineItems.js').LineItemDraft[]} */
+  let items = $state([createLineItem()]);
 
   const guard = createUnsavedGuard(() =>
     JSON.stringify({
@@ -91,15 +91,24 @@
     payment_terms_days: 30,
   });
 
+  // What a copy (?from=<id>) could not carry over, or that nothing was copied.
+  let copyNotice = $state('');
+  let copyFailed = $state(false);
+
   onMount(async () => {
-    await Promise.all([loadClients(), loadProfile()]);
+    // In this order: business defaults arriving second would replace the currency and
+    // terms of a client preselected by the URL.
+    await loadProfile();
+    await loadClients();
+    const from = page.url.searchParams.get('from');
+    if (from) await copyFrom(from);
+    loading = false;
     // After the effect applies a preselected client's defaults.
     await tick();
     guard.snapshot();
   });
 
   async function loadClients() {
-    loading = true;
     try {
       clients = await clientsApi.list();
       // Preselect a client when arriving from a client page (?client=<id>).
@@ -109,8 +118,44 @@
       }
     } catch (error) {
       toast.error(error.message || 'Failed to load clients');
-    } finally {
-      loading = false;
+    }
+  }
+
+  /** Fill the form from another invoice or quote. Nothing is saved until it is submitted. */
+  async function copyFrom(id) {
+    let source;
+    try {
+      source = await invoicesApi.get(encodeURIComponent(id));
+    } catch (error) {
+      copyFailed = true;
+      copyNotice = `Nothing was copied: ${error.message || 'the document could not be loaded'}. If it is in the trash, restore it first and duplicate it again.`;
+      return;
+    }
+
+    isQuote = source.document_type === 'quote';
+    paymentTermsDays = source.payment_terms_days;
+    currencyCode = source.currency_code;
+    showPaymentInstructions = source.show_payment_instructions !== false;
+    selectedPaymentMethods = parseJsonArray(source.selected_payment_methods);
+    notes = source.notes || '';
+    useDefaultNotes = usesDefaultNotes(source.notes, profile?.default_notes);
+    taxEnabled = !!source.tax_enabled;
+    if (taxEnabled) {
+      taxRate = `${Number(source.tax_rate) || ''}`;
+      taxName = source.tax_name || 'Tax';
+    }
+    if (source.items?.length) items = source.items.map(lineItemDraft);
+
+    copyNotice = `Copied from ${isQuote ? 'quote' : 'invoice'} #${source.invoice_number}. Nothing is saved until you create it.`;
+    if (source.client_reference) {
+      copyNotice += ` The reference ${source.client_reference} was left out; enter it again if it still applies.`;
+    }
+    if (clients.some((c) => c.id === source.client_id)) {
+      // Counts as applied, or the client's defaults would replace the copied values.
+      appliedClientId = source.client_id;
+      clientId = source.client_id;
+    } else if (source.client_id) {
+      copyNotice += ` ${source.client_business || source.client_name} is no longer in your client list. Restore the client from the trash, or choose another client.`;
     }
   }
 
@@ -123,7 +168,8 @@
       if (loaded.default_payment_terms_days != null) paymentTermsDays = loaded.default_payment_terms_days;
       if (loaded.default_currency_code) currencyCode = loaded.default_currency_code;
       if (loaded.default_tax_enabled) taxEnabled = true;
-      if (loaded.default_tax_rate) taxRate = loaded.default_tax_rate;
+      // Number() drops padding: 10.00 shows as 10.
+      taxRate = `${Number(loaded.default_tax_rate) || ''}`;
       if (loaded.default_tax_name) taxName = loaded.default_tax_name;
     } catch (error) {
       console.error('Failed to load profile');
@@ -168,9 +214,10 @@
       return;
     }
 
-    const validItems = items.filter(item => item.description.trim() && Number.isFinite(parseFloat(item.unit_price)));
-    if (validItems.length === 0) {
-      toast.error('Please add at least one line item with a description and price');
+    const { items: lineItems, error: itemError } = readLineItems(items);
+    if (itemError) {
+      toast.error(itemError.message);
+      focusLineItem(itemError);
       return;
     }
 
@@ -182,20 +229,17 @@
         // An emptied number input binds null; 0 is a real value (due on receipt).
         payment_terms_days: paymentTermsDays == null ? undefined : Number(paymentTermsDays),
         currency_code: currencyCode,
-        notes: effectiveNotes || undefined,
+        // Blank is sent too: it means the default notes were removed, and leaving them out
+        // would print them. Unless they failed to load, when nobody saw them to remove.
+        notes: profile || notes ? effectiveNotes : undefined,
         document_type: isQuote ? 'quote' : 'invoice',
         client_reference: clientReference || undefined,
         show_payment_instructions: showPaymentInstructions,
         selected_payment_methods: stringifyJsonArray(selectedPaymentMethods),
         tax_enabled: taxEnabled ? 1 : 0,
-        tax_rate: taxEnabled && taxRate ? parseFloat(taxRate) : 0,
+        tax_rate: taxEnabled && taxRate ? Number(taxRate) : 0,
         tax_name: taxName || 'Tax',
-        items: validItems.map(item => ({
-          description: item.description,
-          quantity: Number(item.quantity) || 1,
-          unit_type: item.unit_type || 'qty',
-          unit_price: parseFloat(item.unit_price) || 0,
-        })),
+        items: lineItems,
       };
 
       if (invoiceNumberOverride.trim()) {
@@ -205,8 +249,7 @@
       const invoice = await invoicesApi.create(invoiceData);
 
       toast.success(isQuote ? 'Quote created successfully' : 'Invoice created successfully');
-      guard.allowLeave();
-      goto(`/invoices/${invoice.id}`);
+      guard.leave(`/invoices/${invoice.id}`);
     } catch (error) {
       toast.error(error.message || 'Failed to create invoice');
     } finally {
@@ -250,8 +293,7 @@
 
   function confirmDiscard() {
     showDiscardModal = false;
-    guard.allowLeave();
-    goto('/invoices');
+    guard.leave('/invoices');
   }
 
   let defaultNotesText = $derived(profile?.default_notes || '');
@@ -274,6 +316,10 @@
     </div>
   {:else}
     <form onsubmit={preventDefault(saveInvoice)} class="form-layout">
+      {#if copyNotice}
+        <p class="copy-notice" class:failed={copyFailed} role={copyFailed ? 'alert' : 'status'}>{copyNotice}</p>
+      {/if}
+
       <InvoiceDocumentTypeCard bind:isQuote />
 
       <InvoiceClientDetailsCard
@@ -288,7 +334,7 @@
         {openClientModal}
       />
 
-      <InvoiceLineItemsCard bind:items {taxEnabled} {taxRate} {taxName} {currencyCode} />
+      <InvoiceLineItemsCard bind:items {taxEnabled} {taxRate} {taxName} {currencyCode} {clientId} />
 
       <InvoiceTaxCard
         bind:taxEnabled
@@ -297,7 +343,7 @@
         checkboxLabel="Apply Tax"
         enabledHint="Tax will be calculated on the subtotal and shown on the invoice."
         disabledHint={profile?.default_tax_enabled
-          ? `Enable tax to add a tax line to this invoice. Default tax (${profile.default_tax_rate}%) is configured in Settings.`
+          ? `Enable tax to add a tax line to this invoice. Default tax (${Number(profile.default_tax_rate)}%) is configured in Settings.`
           : 'Enable tax to add a tax line to this invoice.'}
       />
 
@@ -361,6 +407,20 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-6);
+  }
+
+  .copy-notice {
+    margin: 0;
+    padding: var(--space-3) var(--space-4);
+    border-radius: var(--radius-md);
+    background: var(--color-info-light);
+    color: var(--color-info-text);
+    overflow-wrap: anywhere;
+  }
+
+  .copy-notice.failed {
+    background: var(--color-warning-light);
+    color: var(--color-warning-text);
   }
 
   .form-actions {

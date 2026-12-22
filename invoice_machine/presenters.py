@@ -14,7 +14,7 @@ from invoice_machine.database import (
     Payment,
     RecurringSchedule,
 )
-from invoice_machine.service.common import format_currency, format_quantity
+from invoice_machine.service.common import format_currency, format_quantity, is_overdue
 
 
 def _maybe_iso(value: Any, json_ready: bool) -> Any:
@@ -167,6 +167,7 @@ def serialize_business_profile(
         "payment_methods": payment_methods,
         "theme_preference": profile.theme_preference,
         "app_base_url": profile.app_base_url,
+        "client_links_enabled": bool(profile.client_links_enabled),
         "default_tax_enabled": bool(getattr(profile, "default_tax_enabled", 0)),
         "default_tax_rate": (
             str(getattr(profile, "default_tax_rate", 0))
@@ -192,13 +193,18 @@ def serialize_business_profile(
 def serialize_invoice(
     invoice: Invoice,
     *,
+    today: date,
     include_items: bool = True,
     include_preview: bool = True,
     include_formatted_total: bool = False,
     json_ready: bool = False,
     selected_payment_methods_as_list: bool = False,
 ) -> dict:
-    """Serialize invoice fields for API or MCP responses."""
+    """Serialize invoice fields for API or MCP responses.
+
+    ``today`` is business_today(session), the date the list filters use, so
+    is_overdue agrees with them.
+    """
     selected_payment_methods: Any = (
         invoice.selected_payment_methods_list
         if selected_payment_methods_as_list
@@ -217,6 +223,7 @@ def serialize_invoice(
         "client_email": invoice.client_email,
         "client_reference": getattr(invoice, "client_reference", None),
         "status": invoice.status,
+        "is_overdue": is_overdue(invoice, today),
         "paid_at": _maybe_iso(getattr(invoice, "paid_at", None), json_ready),
         "issue_date": _maybe_iso(invoice.issue_date, json_ready),
         "due_date": _maybe_iso(invoice.due_date, json_ready),
@@ -247,6 +254,10 @@ def serialize_invoice(
         "payment_link_created_at": _maybe_iso(invoice.payment_link_created_at, json_ready),
         "last_reminder_sent_at": _maybe_iso(invoice.last_reminder_sent_at, json_ready),
         "reminders_sent": invoice.reminders_sent_list,
+        "first_sent_at": _maybe_iso(invoice.first_sent_at, json_ready),
+        "quote_response": invoice.quote_response,
+        "quote_responded_at": _maybe_iso(invoice.quote_responded_at, json_ready),
+        "quote_responded_name": invoice.quote_responded_name,
         "notes": invoice.notes,
         "show_payment_instructions": bool(getattr(invoice, "show_payment_instructions", True)),
         "selected_payment_methods": selected_payment_methods,

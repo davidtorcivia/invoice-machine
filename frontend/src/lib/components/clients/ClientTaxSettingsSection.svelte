@@ -36,7 +36,7 @@
         <div class="form-row tax-fields">
           <div class="form-group">
             <label for="tax-rate" class="label">Tax Rate (%)</label>
-            <input id="tax-rate" type="number" class="input" min="0" max="100" step="0.01" placeholder="e.g. 10" bind:value={taxRate} />
+            <input id="tax-rate" type="number" class="input" min="0" max="100" step="0.001" placeholder="e.g. 10" bind:value={taxRate} />
           </div>
           <div class="form-group">
             <label for="tax-name" class="label">Tax Name</label>

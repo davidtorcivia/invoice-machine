@@ -56,3 +56,7 @@ async def get_session() -> AsyncIterator[AsyncSession]:
             # failure, so no tool needs its own try/except.
             await session.rollback()
             raise ToolError(str(exc)) from exc
+        except ArithmeticError as exc:
+            # An id past 64 bits, an amount past Decimal's precision, a date past year 9999.
+            await session.rollback()
+            raise ToolError("A number or date in the request is out of range") from exc

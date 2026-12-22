@@ -6,12 +6,13 @@
   interface Props {
     backups?: any[];
     loading?: boolean;
+    error?: string;
     restoringBackup?: any;
     onrestore: (backup: any) => void;
     ondelete: (backup: any) => void;
   }
 
-  let { backups = [], loading = false, restoringBackup = null, onrestore, ondelete }: Props = $props();
+  let { backups = [], loading = false, error = '', restoringBackup = null, onrestore, ondelete }: Props = $props();
 </script>
 
 <div class="backup-list mt-4">
@@ -21,6 +22,8 @@
     <div class="loading-container">
       <div class="spinner"></div>
     </div>
+  {:else if error}
+    <p class="text-secondary">The backup list could not be loaded: {error}</p>
   {:else if backups.length === 0}
     <p class="text-secondary">No backups yet. Create one using the button above.</p>
   {:else}
@@ -33,6 +36,9 @@
               {formatBackupBytes(backup.size_bytes)} | {formatBackupDate(backup.created_at)}
               {#if backup.location === 's3'}
                 <span class="backup-location">S3</span>
+              {/if}
+              {#if backup.pre_restore}
+                <span class="backup-location" title="Taken automatically before a restore">Pre-restore</span>
               {/if}
             </span>
           </div>

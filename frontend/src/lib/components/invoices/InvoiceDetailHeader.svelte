@@ -5,6 +5,8 @@
     ondownloadpdf?: (detail?: any) => void;
     ongeneratepdf?: (detail?: any) => void;
     onsendemail?: (detail?: any) => void;
+    /** Leave out when a reminder would be refused. */
+    onsendreminder?: () => void;
     invoiceId?: string;
     invoice?: any;
     documentLabel?: string;
@@ -15,7 +17,7 @@
     invoiceId = '',
     invoice = {},
     documentLabel = 'Invoice',
-    generatingPdf = false, ondownloadpdf, ongeneratepdf, onsendemail }: Props = $props();
+    generatingPdf = false, ondownloadpdf, ongeneratepdf, onsendemail, onsendreminder }: Props = $props();
 </script>
 
 <div class="page-header">
@@ -28,6 +30,10 @@
       <Icon name="pencil" size="sm" />
       Edit
     </a>
+    <a href="/invoices/new?from={invoiceId}" class="btn btn-secondary">
+      <Icon name="copy" size="sm" />
+      Duplicate
+    </a>
     <button class="btn btn-secondary" onclick={() => ongeneratepdf?.()} disabled={generatingPdf}>
       <Icon name="refresh" size="sm" />
       {generatingPdf ? 'Generating...' : 'Generate PDF'}
@@ -37,9 +43,15 @@
       Download PDF
     </button>
     <button class="btn btn-secondary" onclick={() => onsendemail?.()}>
-      <Icon name="send" size="sm" />
+      <Icon name="mail" size="sm" />
       Send Email
     </button>
+    {#if onsendreminder}
+      <button class="btn btn-secondary" onclick={() => onsendreminder()}>
+        <Icon name="clock" size="sm" />
+        Send reminder
+      </button>
+    {/if}
   </div>
 </div>
 

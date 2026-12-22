@@ -22,7 +22,8 @@
     mapBackupSettingsToForm,
     mapProfileToApiAccess,
     mapProfileToProfileForm,
-    mapSmtpSettingsToForm
+    mapSmtpSettingsToForm,
+    removesSmtpPassword
   } from '#lib/settings/forms.js';
   import { auth, toast } from '#lib/stores.js';
   import { countries } from '#lib/data/countries.js';
@@ -39,6 +40,7 @@
   import SettingsSaveBar from '#lib/components/settings/SettingsSaveBar.svelte';
   import SettingsSmtpSection from '#lib/components/settings/SettingsSmtpSection.svelte';
   import SettingsTaxSection from '#lib/components/settings/SettingsTaxSection.svelte';
+  import SettingsClientLinksSection from '#lib/components/settings/SettingsClientLinksSection.svelte';
   import SettingsPaymentsSection from '#lib/components/settings/SettingsPaymentsSection.svelte';
   import SettingsRemindersSection from '#lib/components/settings/SettingsRemindersSection.svelte';
   import SettingsFxRatesSection from '#lib/components/settings/SettingsFxRatesSection.svelte';
@@ -210,12 +212,31 @@
   async function persistProfile() {
     await profileApi.update(buildProfilePayload(profileForm, stringifyJsonArray(paymentMethods), apiAccess.appBaseUrl));
     profileSnapshot = profileState();
+    clearOldRates();
+  }
+
+  // The server drops the rates with the currency they convert into. Kept here, they
+  // would be saved again as rates into the new one. Reset directly, not reloaded: a
+  // failed reload would leave them in place.
+  function clearOldRates() {
+    const base = profileForm.defaultCurrencyCode;
+    if (fxSnapshot === '' || base === fxRates.base_currency_code) return;
+    const hadRates = Object.keys(fxRates.rates).length > 0;
+    fxRates = { base_currency_code: base, rates: {} };
+    fxSnapshot = JSON.stringify(fxRates);
+    if (hadRates) toast.info(`Your exchange rates were cleared. Enter new ones into ${base}.`);
   }
 
   async function persistSmtp() {
+    if (smtpForm.enabled && !smtpForm.host.trim()) {
+      throw new Error('Enter an SMTP host, or turn email sending off');
+    }
+    const passwordRemoved = removesSmtpPassword(smtpForm);
     await emailApi.updateSmtpSettings(buildSmtpPayload(smtpForm));
-    smtpForm = { ...smtpForm, passwordSet: !!smtpForm.password || smtpForm.passwordSet, password: '' };
+    const passwordSet = !passwordRemoved && (!!smtpForm.password || smtpForm.passwordSet);
+    smtpForm = { ...smtpForm, passwordSet, password: '' };
     smtpSnapshot = smtpState();
+    if (passwordRemoved) toast.info('The saved SMTP password was removed with the username');
   }
 
   async function persistBackup() {
@@ -455,6 +476,11 @@
         bind:settings={remindersForm}
         running={runningReminders}
         onrunnow={runRemindersNow}
+      />
+
+      <SettingsClientLinksSection
+        bind:open={openSections.clientLinks}
+        bind:enabled={profileForm.clientLinksEnabled}
       />
 
       <SettingsPaymentsSection
