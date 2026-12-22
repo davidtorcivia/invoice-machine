@@ -7,6 +7,7 @@ transition, and the template length caps all live here.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from sqlalchemy import select, update
@@ -27,6 +28,7 @@ from invoice_machine.service.events import EMAIL_FAILED, EMAILED, REMINDER_SENT,
 from invoice_machine.service.invoices import InvoiceService, apply_status
 from invoice_machine.service.profile import EmailTemplatesUpdate
 from invoice_machine.service.stripe_links import ensure_payment_link
+from invoice_machine.shutdown import finish_before_cancel
 from invoice_machine.utils import utc_now
 
 logger = logging.getLogger(__name__)
@@ -54,6 +56,7 @@ def default_recipient(live_email: str | None, copied_email: str | None) -> str |
     return (live_email or "").strip() or (copied_email or "").strip() or None
 
 
+@finish_before_cancel
 async def send_invoice_email(
     session: AsyncSession,
     invoice_id: int,
@@ -92,6 +95,15 @@ async def send_invoice_email(
         # Nothing can be recorded either, and the caller owns the rollback: doing it
         # here would expire the rows its loop is still holding.
         raise
+    except asyncio.CancelledError:
+        # The app is stopping and could not wait any longer. The thread sending the
+        # message is still running, so record it here or the next start sends it again.
+        result = {
+            "success": False,
+            "error": "The app stopped before the mail server answered, so the message may "
+            "have been delivered. Check before sending it again.",
+            "retry": False,
+        }
     except Exception as exc:
         # A render error, say. Recorded like any other failure: a scheduled send has
         # nobody watching for an exception.

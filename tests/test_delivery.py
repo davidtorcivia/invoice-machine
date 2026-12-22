@@ -18,6 +18,7 @@ import pytest
 from sqlalchemy import select, update
 
 import invoice_machine.database as db
+from invoice_machine import app_runtime, shutdown
 from invoice_machine.database import Invoice, InvoiceEvent, Payment
 from invoice_machine.service.email import send_invoice_email
 from invoice_machine.service.events import list_events
@@ -467,3 +468,115 @@ class TestMarkedSentByHand:
         await InvoiceService.update_invoice(session, late.id, status="sent")
         (result,) = await send_due_reminders(session)
         assert result["offset"] == 1
+
+
+class TestShutdown:
+    """Stopping the app cancels the jobs, but not the thread that is sending."""
+
+    @pytest.fixture
+    def app(self, monkeypatch, tmp_path):
+        """The real lifespan and scheduler; only the reminder job runs, once an hour begins."""
+        from contextlib import asynccontextmanager
+        from unittest.mock import AsyncMock
+
+        @asynccontextmanager
+        async def no_mcp():
+            yield
+
+        async def idle():
+            pass
+
+        for name in ("ensure_database_schema", "_rebuild_search_indexes", "close_db"):
+            monkeypatch.setattr(app_runtime, name, AsyncMock())
+        monkeypatch.setattr(app_runtime, "streamable_http_lifespan", no_mcp)
+        monkeypatch.setattr(app_runtime, "_acquire_scheduler_lock", object)
+        monkeypatch.setattr(app_runtime, "settings", SimpleNamespace(data_dir=tmp_path, port=0))
+        for name in ("_overdue_check_job", "_recurring_invoice_job", "_backup_catch_up_job"):
+            monkeypatch.setattr(app_runtime, name, idle)
+        monkeypatch.setattr(app_runtime, "_last_reminder_sweep", None)
+        return SimpleNamespace(
+            state=SimpleNamespace(restore_in_progress=False, jobs={}, scheduler_active=False)
+        )
+
+    async def _stop_during_a_send(self, app, mail):
+        """Start the app, stop it once the mail server has the message, and time that."""
+        async with asyncio.timeout(10):
+            async with app_runtime.lifespan(app):
+                while not mail.received:
+                    await asyncio.sleep(0.01)
+                started = time.monotonic()
+            return time.monotonic() - started
+
+    @pytest.mark.parametrize("hourly", [False, True])
+    async def test_a_finished_delivery_is_recorded(
+        self, session, make, mail, app, session_maker, monkeypatch, hourly
+    ):
+        """At startup, and from the hourly loops, which are all cancelled together."""
+        late, other = await make(late=8), await make(late=8)
+        await session.commit()
+        monkeypatch.setattr("invoice_machine.service.reminders.business_now", _at_noon)
+        if hourly:
+            job, calls = app_runtime._payment_reminder_job, []
+
+            async def second_time_only():
+                calls.append(1)
+                if len(calls) == 2:
+                    await job()
+
+            monkeypatch.setattr(app_runtime, "_payment_reminder_job", second_time_only)
+            waits = iter([0.01] * 4)
+            monkeypatch.setattr(app_runtime, "_seconds_until_next_hour", lambda: next(waits, 999))
+        mail.after_data = "late"
+
+        await self._stop_during_a_send(app, mail)
+
+        invoice, _, events = await _reload(session_maker, late.id)
+        assert invoice.reminders_sent_list == [-3, 1, 7]
+        assert events[0]["type"] == "reminder_sent"
+        # Finishing one send is not a licence to work through the rest of the list.
+        assert len(mail.received) == 1
+
+        mail.after_data = "ok"
+        async with session_maker() as after_restart:
+            (result,) = await send_due_reminders(after_restart)
+        assert result["invoice_id"] == other.id
+
+    async def test_the_wait_is_bounded_and_the_send_is_not_repeated(
+        self, session, make, mail, app, session_maker, monkeypatch
+    ):
+        monkeypatch.setattr(shutdown, "FINISH_SECONDS", 0.3)
+        monkeypatch.setattr("invoice_machine.service.reminders.business_now", _at_noon)
+        monkeypatch.setattr("invoice_machine.email.SMTP_ACCEPT_TIMEOUT_SECONDS", 5)
+        late = await make(late=8)
+        await session.commit()
+        mail.after_data = "silent"
+
+        assert 0.25 < await self._stop_during_a_send(app, mail) < 2
+
+        invoice, _, events = await _reload(session_maker, late.id)
+        assert events[0]["type"] == "email_failed"
+        assert events[0]["detail"]["retry"] is False
+        assert invoice.reminders_sent_list == [-3, 1, 7]
+
+    async def test_a_scheduled_invoice_is_recorded_too(self, session, make, mail, session_maker):
+        draft = await make()
+        mail.after_data = "late"
+        task = asyncio.create_task(send_invoice_email(session, draft.id, source="schedule"))
+        while not mail.received:
+            await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        invoice, _, events = await _reload(session_maker, draft.id)
+        assert invoice.status == "sent"
+        assert "emailed" in [event["type"] for event in events]
+
+    def test_docker_waits_longer_than_the_app_does(self):
+        compose = (Path(__file__).parent.parent / "docker-compose.yml").read_text()
+        grace = int(re.search(r"stop_grace_period: (\d+)s", compose)[1])
+        assert grace > shutdown.FINISH_SECONDS + shutdown.WRAP_UP_SECONDS
+
+
+def _at_noon(profile):
+    """Past the default send hour, whenever the tests run."""
+    return utc_now().replace(hour=12)

@@ -24,6 +24,9 @@ services:
       - SENTRY_DSN=${SENTRY_DSN:-}
       - MAX_LOGO_SIZE_MB=${MAX_LOGO_SIZE_MB:-5}
     restart: unless-stopped
+    # Longer than the app waits for an email it is sending (invoice_machine/shutdown.py).
+    # With the default 10s that email could go out unrecorded and be sent again.
+    stop_grace_period: 45s
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')"]
       interval: 30s

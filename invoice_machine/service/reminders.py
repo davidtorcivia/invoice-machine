@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from invoice_machine.database import BusinessProfile, Invoice, InvoiceEvent
 from invoice_machine.service.events import STATUS_CHANGED
+from invoice_machine.shutdown import finish_before_cancel
 from invoice_machine.utils import ensure_utc, utc_now
 
 if TYPE_CHECKING:
@@ -223,6 +224,8 @@ async def _mark_reminders_sent(
     session.expire(invoice)
 
 
+# Around both steps: stopped between them, the next start would send it again.
+@finish_before_cancel
 async def _send_reminder(
     session: AsyncSession,
     invoice: Invoice,
