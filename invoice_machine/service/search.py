@@ -144,7 +144,7 @@ _LINE_ITEM_FTS_SEARCH_SQL = """
 """
 
 
-def _like_pattern(query: str) -> str:
+def like_pattern(query: str) -> str:
     """Build a contains-pattern with LIKE wildcards escaped.
 
     Without this, a search for "100%" or "a_b" leaks SQL wildcards into the
@@ -464,7 +464,7 @@ class SearchService:
         """Fallback LIKE-based search for invoices when FTS5 is unavailable."""
         from sqlalchemy import or_, select
 
-        term = _like_pattern(query)
+        term = like_pattern(query)
         result = await session.execute(
             select(Invoice)
             .where(
@@ -497,7 +497,7 @@ class SearchService:
         """Fallback LIKE-based search for clients when FTS5 is unavailable."""
         from sqlalchemy import or_, select
 
-        term = _like_pattern(query)
+        term = like_pattern(query)
         result = await session.execute(
             select(Client)
             .where(
@@ -531,7 +531,7 @@ class SearchService:
 
         result = await session.execute(
             select(InvoiceItem)
-            .where(InvoiceItem.description.ilike(_like_pattern(query), escape="\\"))
+            .where(InvoiceItem.description.ilike(like_pattern(query), escape="\\"))
             .options(selectinload(InvoiceItem.invoice))
             .limit(limit)
         )

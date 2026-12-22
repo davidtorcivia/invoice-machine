@@ -340,6 +340,12 @@ export const invoicesApi = {
   createPaymentLink: (id) => post(`/invoices/${id}/payment-link`),
 };
 
+/** Line items billed before, at their latest price. */
+export const lineHistoryApi = {
+  /** @param {QueryParams} params q, client_id, currency_code */
+  list: (params) => get(withQuery('/line-history', params)),
+};
+
 // ===== Payments =====
 
 export const paymentsApi = {

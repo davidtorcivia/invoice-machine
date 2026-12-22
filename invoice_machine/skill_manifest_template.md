@@ -278,6 +278,12 @@ PUT /api/invoices/{invoice_id}/items/{item_id}
 DELETE /api/invoices/{invoice_id}/items/{item_id}
 ```
 
+### Find past items and their latest price
+```
+GET /api/line-history?q=design&client_id=1&currency_code=USD&limit=8
+```
+All parameters are optional. Each distinct description and unit type is listed once, this client's first, at the price they were last charged. `same_client` is `false` when the price comes from another client. Only one currency is returned: the one given, else the client's, else the business default.
+
 ---
 
 ## Payments

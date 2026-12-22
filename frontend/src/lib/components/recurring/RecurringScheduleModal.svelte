@@ -208,6 +208,7 @@
           taxRate={formData.tax_rate}
           taxName={formData.tax_name}
           currencyCode={formData.currency_code}
+          clientId={formData.client_id}
           addButtonText="Add Line Item"
         />
 

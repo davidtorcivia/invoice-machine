@@ -5,7 +5,7 @@
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
   import { invoicesApi, profileApi } from '#lib/api.js';
-  import { createLineItem, focusLineItem, readLineItems } from '#lib/invoices/lineItems.js';
+  import { createLineItem, focusLineItem, lineItemDraft, readLineItems } from '#lib/invoices/lineItems.js';
   import { parseJsonArray, stringifyJsonArray } from '#lib/json.js';
   import { addDays, toast } from '#lib/stores.js';
   import { createUnsavedGuard } from '#lib/unsavedGuard.js';
@@ -121,13 +121,7 @@
       clientReference = data.client_reference || '';
       showPaymentInstructions = data.show_payment_instructions !== false;
       selectedPaymentMethods = parseJsonArray(data.selected_payment_methods);
-      items = (data.items || []).map(item => ({
-        id: item.id,
-        description: item.description,
-        quantity: item.quantity,
-        unit_type: item.unit_type || 'qty',
-        unit_price: item.unit_price,
-      }));
+      items = (data.items || []).map((item) => ({ id: item.id, ...lineItemDraft(item) }));
 
       if (items.length === 0) {
         items = [createLineItem()];
@@ -240,6 +234,7 @@
         {taxRate}
         {taxName}
         currencyCode={invoice?.currency_code || 'USD'}
+        clientId={invoice?.client_id}
       />
 
       <InvoiceTaxCard
