@@ -8,6 +8,7 @@ from sqlalchemy import select, update
 
 from invoice_machine.database import Invoice, InvoiceEvent
 from invoice_machine.service.events import EMAIL_FAILED, EMAILED, list_events, record_event
+from invoice_machine.service.invoices import InvoiceService
 from invoice_machine.service.recurring import RecurringService, retry_failed_auto_emails
 
 ITEMS = [{"description": "Retainer", "quantity": 1, "unit_price": "100"}]
@@ -219,6 +220,76 @@ class TestCadenceChanges:
         await db_session.refresh(schedule)
         assert schedule.last_period_date is None
         assert schedule.next_invoice_date == date(2027, 1, 1)
+
+    @pytest.mark.asyncio
+    async def test_manual_trigger_of_a_due_schedule_bills_that_period(
+        self, db_session, make_schedule, clock
+    ):
+        clock(2026, 11, 22)
+        schedule = await make_schedule(schedule_day=22)
+        await _run(db_session)
+
+        clock(2026, 12, 22)
+        await RecurringService.trigger_schedule(db_session, schedule.id)
+        assert schedule.last_period_date == date(2026, 12, 22)
+        updated = await RecurringService.update_schedule(
+            db_session, schedule.id, frequency="yearly", schedule_month=12
+        )
+        assert updated.next_invoice_date == date(2027, 12, 22)
+        assert await _run(db_session) == []
+
+
+class TestOwnerActsDuringCatchUp:
+    """Catch-up runs while the app is in use, and each email takes seconds."""
+
+    @pytest.fixture
+    async def behind(self, db_session, emailing_schedule, mail, clock, session_maker, monkeypatch):
+        """Three missed periods; ``act(session, schedule_id)`` runs during the first email."""
+        clock(2026, 12, 22)
+        emailing_schedule.next_invoice_date = date(2026, 10, 1)
+        await db_session.commit()
+        schedule_id = emailing_schedule.id
+
+        async def catch_up(act):
+            from invoice_machine.email import EmailService
+
+            deliver = EmailService.send_invoice
+            waiting = [act]
+
+            async def send(self, invoice, **kwargs):
+                if waiting:
+                    async with session_maker() as owner:
+                        await waiting.pop()(owner, schedule_id)
+                return await deliver(self, invoice, **kwargs)
+
+            monkeypatch.setattr(EmailService, "send_invoice", send)
+            return await _run(db_session)
+
+        return catch_up
+
+    @pytest.mark.asyncio
+    async def test_a_pause_stops_the_remaining_periods(self, db_session, behind, mail):
+        assert await behind(RecurringService.pause_schedule) == ["2026-10-01"]
+        assert len(mail.sent) == 1
+
+    @pytest.mark.asyncio
+    async def test_a_manual_trigger_does_not_bill_a_period_twice(self, db_session, behind):
+        # The trigger takes November, so only December is left.
+        assert await behind(RecurringService.trigger_schedule) == ["2026-10-01", "2026-12-01"]
+
+    @pytest.mark.asyncio
+    async def test_a_new_price_applies_to_the_remaining_periods(self, db_session, behind):
+        async def raise_price(session, schedule_id):
+            items = [{**ITEMS[0], "unit_price": "250"}]
+            await RecurringService.update_schedule(session, schedule_id, line_items=items)
+
+        await behind(raise_price)
+        totals = await db_session.execute(select(Invoice.total).order_by(Invoice.issue_date))
+        assert list(totals.scalars()) == [100, 250, 250]
+
+    @pytest.mark.asyncio
+    async def test_deleting_the_schedule_ends_the_catch_up(self, db_session, behind):
+        assert await behind(RecurringService.delete_schedule) == ["2026-10-01"]
 
 
 class TestCreateDefaults:
@@ -503,7 +574,9 @@ class TestRetryFailedAutoEmails:
         assert await retry_failed_auto_emails(db_session) == []
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("change", ["sent", "trashed", "opted out", "no smtp", "no address"])
+    @pytest.mark.parametrize(
+        "change", ["sent", "trashed", "client trashed", "opted out", "no smtp", "no address"]
+    )
     async def test_does_not_send_when_it_no_longer_should(
         self, db_session, business_profile, client_record, emailing_schedule, mail, change
     ):
@@ -514,6 +587,8 @@ class TestRetryFailedAutoEmails:
             invoice.status = "sent"
         elif change == "trashed":
             invoice.deleted_at = datetime.now(UTC)
+        elif change == "client trashed":
+            client_record.deleted_at = datetime.now(UTC)
         elif change == "opted out":
             emailing_schedule.auto_email_enabled = 0
         elif change == "no smtp":
@@ -524,6 +599,19 @@ class TestRetryFailedAutoEmails:
 
         assert await retry_failed_auto_emails(db_session) == []
         assert mail.attempts == attempts
+
+    @pytest.mark.asyncio
+    async def test_an_invoice_the_owner_is_editing_is_not_sent(
+        self, db_session, emailing_schedule, mail
+    ):
+        invoice_id = await self._failed(db_session, emailing_schedule, mail)
+        await retry_failed_auto_emails(db_session)
+        assert mail.attempts == 2, "a failed attempt is not an edit"
+
+        await InvoiceService.add_item(db_session, invoice_id, "TODO hours??")
+        mail.error = None
+        assert await retry_failed_auto_emails(db_session) == []
+        assert mail.attempts == 2
 
     @pytest.mark.asyncio
     async def test_never_raises(self, db_session, emailing_schedule, mail, monkeypatch):

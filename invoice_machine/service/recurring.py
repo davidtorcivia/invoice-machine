@@ -2,7 +2,7 @@
 
 import json
 import logging
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 from dateutil.relativedelta import relativedelta
@@ -25,7 +25,7 @@ from invoice_machine.service.common import (
 )
 from invoice_machine.service.events import EMAIL_FAILED, EMAILED, list_events, record_event
 from invoice_machine.service.reminders import business_today
-from invoice_machine.utils import utc_now
+from invoice_machine.utils import ensure_utc, utc_now
 
 logger = logging.getLogger(__name__)
 
@@ -687,8 +687,10 @@ class RecurringService:
             schedule_name = schedule.name
             pending.update(name=schedule_name, generated=0)
 
-            while schedule.next_invoice_date <= today and pending["generated"] < (
-                _MAX_CATCHUP_PER_SCHEDULE
+            while (
+                schedule.is_active
+                and schedule.next_invoice_date <= today
+                and pending["generated"] < _MAX_CATCHUP_PER_SCHEDULE
             ):
                 period_date = schedule.next_invoice_date
                 invoice = await RecurringService._create_invoice_from_schedule(
@@ -714,13 +716,18 @@ class RecurringService:
                         entry["email_error"] = email_result.get("error")
                 results.append(entry)
 
-                refreshed = await session.get(RecurringSchedule, schedule_id)
+                # From the database, not the session: sending takes seconds, and the
+                # owner may have paused, edited or triggered the schedule meanwhile.
+                refreshed = await session.get(
+                    RecurringSchedule, schedule_id, populate_existing=True
+                )
                 if refreshed is None:
                     return
                 schedule = refreshed
 
             if (
-                pending["generated"] >= _MAX_CATCHUP_PER_SCHEDULE
+                schedule.is_active
+                and pending["generated"] >= _MAX_CATCHUP_PER_SCHEDULE
                 and schedule.next_invoice_date <= today
             ):
                 logger.warning(
@@ -773,6 +780,7 @@ class RecurringService:
             # Advance only if this manual run covers the pending period; otherwise
             # an ad-hoc invoice would silently cancel the next scheduled billing.
             if schedule.next_invoice_date <= today:
+                schedule.last_period_date = schedule.next_invoice_date
                 schedule.next_invoice_date = RecurringService.calculate_next_date(
                     schedule.next_invoice_date,
                     schedule.frequency,
@@ -832,10 +840,18 @@ async def retry_failed_auto_emails(session: AsyncSession) -> list[dict]:
         attempts = sum(event["detail"].get("source") == _EMAIL_SOURCE for event in emails)
         if detail.get("retry") is False or attempts >= _MAX_EMAIL_ATTEMPTS:
             return
+        # Edited since: the owner is working on it, and an hourly job must not send a
+        # half-finished invoice. Retry in Needs attention still does.
+        edited_at = ensure_utc(invoice.updated_at)
+        failed_at = ensure_utc(datetime.fromisoformat(latest["created_at"]))
+        if edited_at and failed_at and edited_at > failed_at:
+            return
 
         schedule = await session.get(RecurringSchedule, detail.get("schedule_id") or 0)
         # Deleted, or the invoice was moved to a client the schedule was not set up for.
         if schedule is None or schedule.client_id != invoice.client_id:
+            return
+        if schedule.client.deleted_at is not None:
             return
         # Not an attempt: the owner may take longer to add an address than the attempts last.
         if not (invoice.client_email or schedule.client.email or "").strip():
