@@ -2,19 +2,86 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <title>{{ 'Quote' if invoice.document_type == 'quote' else 'Invoice' }} {{ invoice.invoice_number }}</title>
+    <title>{{ 'Quote' if is_quote else 'Invoice' }} {{ invoice.invoice_number }}</title>
     <style>
+        /* The footer lives in the page margin boxes, so it can never cover content. */
         @page {
             size: letter;
-            margin: 0.5in 0.6in 0.8in 0.6in; /* Extra bottom margin for footer */
+            margin: 0.5in 0.6in 0.85in 0.6in;
+
+            @bottom-left {
+                content: "";
+                width: 1.6in;
+                margin-top: 0.15in;
+                padding-top: 0.1in;
+                border-top: 1px solid #e8e8e8;
+                vertical-align: top;
+                font-size: 8pt;
+                color: #767676;
+            }
+
+            @bottom-center {
+                content: element(footer);
+                width: 4.1in;
+                margin-top: 0.15in;
+                padding-top: 0.1in;
+                border-top: 1px solid #e8e8e8;
+                vertical-align: top;
+            }
+
+            @bottom-right {
+                content: "Page " counter(page) " of " counter(pages);
+                width: 1.6in;
+                margin-top: 0.15in;
+                padding-top: 0.1in;
+                border-top: 1px solid #e8e8e8;
+                vertical-align: top;
+                text-align: right;
+                font-size: 8pt;
+                font-variant-numeric: tabular-nums;
+                color: #767676;
+            }
+        }
+
+        /* Continuation pages carry the document number in case they get separated. */
+        @page :nth(n+2) {
+            @bottom-left {
+                content: string(document-number);
+            }
+        }
+
+        /* A one-page document needs no page number. CSS cannot test the page count,
+           but a counter style can print nothing for 1. */
+        @counter-style blank {
+            system: cyclic;
+            symbols: "";
+        }
+
+        @counter-style first-page-prefix {
+            system: cyclic;
+            symbols: "Page 1 of ";
+            range: 2 infinite;
+            fallback: blank;
+        }
+
+        @counter-style page-count {
+            system: extends decimal;
+            range: 2 infinite;
+            fallback: blank;
+        }
+
+        @page :first {
+            @bottom-right {
+                content: counter(pages, first-page-prefix) counter(pages, page-count);
+            }
         }
 
         :root {
             --accent: {{ business.accent_color or '#16a34a' }};
             --text-dark: #1a1a1a;
             --text-medium: #4a4a4a;
-            --text-light: #717171;
-            --text-muted: #9a9a9a;
+            --text-light: #5f5f5f;
+            --text-muted: #767676;
             --border-light: #e8e8e8;
             --border-medium: #d0d0d0;
             --bg-subtle: #f9f9f9;
@@ -26,35 +93,49 @@
             box-sizing: border-box;
         }
 
-        body {
-            font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+        /* On html, not body, so the page margin boxes inherit it. The last named family
+           covers Chinese, Japanese and Korean; the Docker image installs it and Inter. */
+        html {
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', 'DejaVu Sans', 'WenQuanYi Zen Hei', sans-serif;
             font-size: 9pt;
             line-height: 1.5;
             color: var(--text-dark);
             background: #fff;
-            -webkit-font-smoothing: antialiased;
         }
 
         .invoice {
-            max-width: 7.5in;
-            margin: 0 auto;
-            min-height: 10in; /* Fill page height (11in - 0.5in top/bottom margins) */
-            display: flex;
-            flex-direction: column;
+            /* Not "anywhere": measuring it costs WeasyPrint 20 seconds on a 2000-character
+               description. Boxes that size to their content get a width limit instead. */
+            overflow-wrap: break-word;
         }
 
         /* ============================================
            HEADER - Logo, Business, Invoice Title
            ============================================ */
-        .header {
-            display: flex;
-            justify-content: space-between;
-            align-items: flex-start;
-            margin-bottom: 0.3in;
+        /* A fixed table, not flex: WeasyPrint sizes flex boxes by their content, which
+           breaks invoice numbers at their hyphens and never wraps an unbroken name. */
+        .header, .meta-row {
+            display: table;
+            table-layout: fixed;
+            width: 100%;
         }
 
-        .brand {
-            flex: 1;
+        .brand, .client-block, .doc-header, .dates-block {
+            display: table-cell;
+            vertical-align: top;
+        }
+
+        .brand, .client-block {
+            width: 55%;
+            padding-right: 0.3in;
+        }
+
+        .doc-header, .dates-block {
+            text-align: right;
+        }
+
+        .header {
+            margin-bottom: 0.3in;
         }
 
         .logo {
@@ -83,7 +164,6 @@
         }
 
         .doc-header {
-            text-align: right;
             padding-top: 0.05in;
         }
 
@@ -102,23 +182,17 @@
             color: var(--text-dark);
             letter-spacing: -0.02em;
             line-height: 1.2;
+            string-set: document-number content();
         }
 
         /* ============================================
            META - Dates and Reference
            ============================================ */
         .meta-row {
-            display: flex;
-            justify-content: space-between;
-            align-items: flex-end;
             padding: 0.15in 0;
             border-top: 1px solid var(--border-light);
             border-bottom: 1px solid var(--border-light);
             margin-bottom: 0.2in;
-        }
-
-        .client-block {
-            flex: 1;
         }
 
         .block-label {
@@ -150,10 +224,6 @@
             white-space: pre-line;
         }
 
-        .dates-block {
-            text-align: right;
-        }
-
         .date-row {
             display: flex;
             justify-content: flex-end;
@@ -181,6 +251,8 @@
             font-family: 'SF Mono', 'Monaco', 'Consolas', monospace;
             font-size: 8.5pt;
             letter-spacing: 0.02em;
+            max-width: 2.3in;
+            white-space: normal;
         }
 
         /* ============================================
@@ -204,20 +276,21 @@
             padding: 0.1in 0.08in;
             border-bottom: 2px solid var(--border-medium);
             text-align: left;
+            white-space: nowrap;
         }
 
         .items-table thead th.align-right {
             text-align: right;
         }
 
-        .items-table thead th.align-center {
-            text-align: center;
+        .items-table tr {
+            break-inside: avoid;
         }
 
         .items-table tbody td {
-            padding: 0.08in 0.06in;
+            padding: 0.08in;
             border-bottom: 1px solid var(--border-light);
-            vertical-align: top;
+            vertical-align: baseline;
         }
 
         .items-table tbody tr:last-child td {
@@ -225,17 +298,30 @@
         }
 
         .col-num {
-            width: 0.35in;
-            text-align: center;
+            width: 0.3in;
+            text-align: left;
+            white-space: nowrap;
             color: var(--text-muted);
             font-size: 8pt;
             font-weight: 500;
         }
 
         .col-desc {
+            /* Caps how far an unbroken URL can push the amounts; the column still
+               grows into whatever width the amounts leave over. */
+            max-width: 3in;
             color: var(--text-dark);
             font-size: 9.5pt;
             line-height: 1.4;
+        }
+
+        /* Line up with the edges of the rules above and below the table. */
+        .items-table .col-num {
+            padding-left: 0;
+        }
+
+        .items-table .col-amount {
+            padding-right: 0;
         }
 
         .col-qty, .col-rate {
@@ -244,6 +330,7 @@
             font-size: 9pt;
             font-variant-numeric: tabular-nums;
             width: 0.7in;
+            white-space: nowrap;
         }
 
         .col-amount {
@@ -253,6 +340,7 @@
             font-size: 9.5pt;
             font-variant-numeric: tabular-nums;
             width: 1in;
+            white-space: nowrap;
         }
 
         /* ============================================
@@ -261,18 +349,21 @@
         .totals-section {
             display: flex;
             justify-content: flex-end;
-            margin-bottom: 0.25in;
+            margin-bottom: 0.3in;
+            break-inside: avoid;
         }
 
         .totals-table {
-            width: 2.4in;
+            width: 3.2in;
+            border-collapse: collapse;
         }
 
-        .totals-table tr td {
-            padding: 0.06in 0;
+        .totals-table td {
+            padding: 0.045in 0;
         }
 
         .totals-label {
+            padding-right: 0.2in !important;
             font-size: 9pt;
             color: var(--text-light);
             text-align: left;
@@ -283,48 +374,57 @@
             color: var(--text-dark);
             text-align: right;
             font-variant-numeric: tabular-nums;
+            white-space: nowrap;
         }
 
-        .total-final {
+        .headline td {
+            padding-top: 0.1in;
             border-top: 2px solid var(--accent);
-            margin-top: 0.06in;
+            color: var(--accent);
+            vertical-align: baseline;
         }
 
-        .total-final td {
-            padding-top: 0.12in !important;
-        }
-
-        .total-final .totals-label {
+        .headline .totals-label {
             font-size: 10pt;
             font-weight: 600;
-            color: var(--accent);
         }
 
-        .total-final .totals-value {
-            font-size: 14pt;
+        .headline .totals-value {
+            font-size: 16pt;
             font-weight: 700;
-            color: var(--accent);
+            line-height: 1.2;
             letter-spacing: -0.01em;
+        }
+
+        .headline.void td {
+            border-top-color: var(--border-medium);
+            color: var(--text-light);
+        }
+
+        .totals-note {
+            font-size: 8.5pt;
+            font-weight: 500;
+            color: var(--text-medium);
+            text-align: right;
+        }
+
+        .totals-note.settled {
+            color: #15803d;
         }
 
         /* ============================================
            PAYMENT & NOTES SECTIONS
            ============================================ */
-        .info-sections {
-            display: flex;
-            gap: 0.4in;
-        }
-
         .info-block {
-            flex: 1;
+            margin-bottom: 0.2in;
         }
 
         .info-block.payment {
-            flex: 1.2;
-            padding: 0.12in;
+            padding: 0.12in 0.15in;
             background: var(--bg-subtle);
             border-radius: 0.06in;
             border-left: 3px solid var(--accent);
+            break-inside: avoid;
         }
 
         .info-title {
@@ -333,7 +433,8 @@
             text-transform: uppercase;
             letter-spacing: 0.1em;
             color: var(--text-muted);
-            margin-bottom: 0.08in;
+            margin-bottom: 0.05in;
+            break-after: avoid;
         }
 
         .info-block.payment .info-title {
@@ -345,32 +446,35 @@
             color: var(--text-medium);
             line-height: 1.55;
             white-space: pre-line;
+            orphans: 3;
+            widows: 3;
         }
 
         .info-block.payment .info-text {
-            font-family: 'SF Mono', 'Monaco', 'Consolas', monospace;
+            font-family: 'SF Mono', 'Monaco', 'Consolas', 'DejaVu Sans Mono', 'WenQuanYi Zen Hei Mono', monospace;
             font-size: 8pt;
             line-height: 1.7;
         }
 
         .pay-link {
-            color: var(--accent);
+            font-size: 9pt;
             font-weight: 600;
+            color: var(--accent);
             text-decoration: underline;
         }
 
+        .info-text + .pay-link {
+            display: block;
+            margin-top: 0.08in;
+        }
+
         /* ============================================
-           FOOTER - Fixed at bottom of each page
+           FOOTER - Repeated in every page's bottom margin
            ============================================ */
         .footer {
-            position: fixed;
-            bottom: 0;
-            left: 0;
-            right: 0;
-            padding: 0.12in 0.6in;
-            border-top: 1px solid var(--border-light);
+            position: running(footer);
             text-align: center;
-            background: #fff;
+            overflow-wrap: break-word;
         }
 
         .footer-text {
@@ -385,7 +489,7 @@
         }
 
         /* ============================================
-           STATUS BADGE (for paid/overdue)
+           STATUS BADGE
            ============================================ */
         .status-badge {
             display: inline-block;
@@ -395,7 +499,7 @@
             text-transform: uppercase;
             letter-spacing: 0.1em;
             border-radius: 0.03in;
-            margin-left: 0.1in;
+            margin-top: 0.06in;
         }
 
         .status-paid {
@@ -407,9 +511,25 @@
             background: #fee2e2;
             color: #dc2626;
         }
+
+        .status-cancelled {
+            background: #e8e8e8;
+            color: #4a4a4a;
+        }
     </style>
 </head>
 <body>
+    {% macro long_date(value) %}{{ value|strftime('%B') }} {{ value.day }}, {{ value.year }}{% endmacro %}
+    {% macro money(value) %}{{ format_money(value, invoice.currency_code) }}{% endmacro %}
+    <!-- First, because a running element only shows from the page it appears on. -->
+    <div class="footer">
+        <div class="footer-text">Thank you for your business!</div>
+        {% if business.email or business.phone %}
+        <div class="footer-contact">
+            {% if business.email %}{{ business.email }}{% endif %}{% if business.email and business.phone %} · {% endif %}{% if business.phone %}{{ business.phone }}{% endif %}
+        </div>
+        {% endif %}
+    </div>
     <div class="invoice">
         <!-- Header -->
         <div class="header">
@@ -422,8 +542,12 @@
                     {% if business.address_line1 %}
                     <span>{{ business.address_line1 }}{% if business.address_line2 %}, {{ business.address_line2 }}{% endif %}</span>
                     {% endif %}
-                    {% if business.city %}
-                    <span>{{ business.city }}{% if business.state %}, {{ business.state }}{% endif %}{% if business.postal_code %} {{ business.postal_code }}{% endif %}</span>
+                    {% set region = [business.city, business.state]|select|join(', ') %}
+                    {% if region or business.postal_code %}
+                    <span>{{ [region, business.postal_code]|select|join(' ') }}</span>
+                    {% endif %}
+                    {% if business.country %}
+                    <span>{{ business.country }}</span>
                     {% endif %}
                     {% if business.ein %}
                     <span>Tax ID: {{ business.ein }}</span>
@@ -431,15 +555,20 @@
                 </div>
             </div>
             <div class="doc-header">
-                <div class="doc-type">{{ 'Quote' if invoice.document_type == 'quote' else 'Invoice' }}</div>
-                <div class="doc-number">{{ invoice.invoice_number }}{% if invoice.status == 'paid' %}<span class="status-badge status-paid">Paid</span>{% elif invoice.status == 'overdue' %}<span class="status-badge status-overdue">Overdue</span>{% endif %}</div>
+                <div class="doc-type">{{ 'Quote' if is_quote else 'Invoice' }}</div>
+                <div class="doc-number">{{ invoice.invoice_number }}</div>
+                {% if invoice.status in ('paid', 'overdue', 'cancelled') %}
+                <div class="status-badge status-{{ invoice.status }}">{{ invoice.status }}</div>
+                {% endif %}
             </div>
         </div>
 
         <!-- Meta Row: Client + Dates -->
         <div class="meta-row">
             <div class="client-block">
-                <div class="block-label">{{ 'Quote For' if invoice.document_type == 'quote' else 'Bill To' }}</div>
+                {% if invoice.client_business or invoice.client_name or invoice.client_address or invoice.client_email %}
+                <div class="block-label">{{ 'Quote For' if is_quote else 'Bill To' }}</div>
+                {% endif %}
                 {% if invoice.client_business %}
                 <div class="client-name">{{ invoice.client_business }}</div>
                 {% endif %}
@@ -455,13 +584,13 @@
             </div>
             <div class="dates-block">
                 <div class="date-row">
-                    <span class="date-label">{{ 'Quote Date' if invoice.document_type == 'quote' else 'Issue Date' }}</span>
-                    <span class="date-value">{{ invoice.issue_date|strftime('%B %d, %Y') }}</span>
+                    <span class="date-label">{{ 'Quote Date' if is_quote else 'Issue Date' }}</span>
+                    <span class="date-value">{{ long_date(invoice.issue_date) }}</span>
                 </div>
                 {% if invoice.due_date %}
                 <div class="date-row">
-                    <span class="date-label">{{ 'Valid Until' if invoice.document_type == 'quote' else 'Due Date' }}</span>
-                    <span class="date-value">{{ invoice.due_date|strftime('%B %d, %Y') }}</span>
+                    <span class="date-label">{{ 'Valid Until' if is_quote else 'Due Date' }}</span>
+                    <span class="date-value">{{ long_date(invoice.due_date) }}</span>
                 </div>
                 {% endif %}
                 {% if invoice.client_reference %}
@@ -478,7 +607,7 @@
             <table class="items-table">
                 <thead>
                     <tr>
-                        <th class="col-num align-center">#</th>
+                        <th class="col-num">#</th>
                         <th class="col-desc">Description</th>
                         <th class="col-qty align-right">{{ 'Hours' if has_hours else 'Qty' }}</th>
                         <th class="col-rate align-right">Rate</th>
@@ -491,8 +620,8 @@
                         <td class="col-num">{{ loop.index }}</td>
                         <td class="col-desc">{{ item.description }}</td>
                         <td class="col-qty">{{ item.quantity | format_quantity }}</td>
-                        <td class="col-rate">{{ format_money(item.unit_price, invoice.currency_code) }}</td>
-                        <td class="col-amount">{{ format_money(item.total, invoice.currency_code) }}</td>
+                        <td class="col-rate">{{ money(item.unit_price) }}</td>
+                        <td class="col-amount">{{ money(item.total) }}</td>
                     </tr>
                     {% endfor %}
                 </tbody>
@@ -502,65 +631,74 @@
         <!-- Totals -->
         <div class="totals-section">
             <table class="totals-table">
-                <tr>
-                    <td class="totals-label">Subtotal</td>
-                    <td class="totals-value">{{ format_money(invoice.subtotal, invoice.currency_code) }}</td>
-                </tr>
                 {% if invoice.tax_enabled and invoice.tax_amount and invoice.tax_amount > 0 %}
                 <tr>
+                    <td class="totals-label">Subtotal</td>
+                    <td class="totals-value">{{ money(invoice.subtotal) }}</td>
+                </tr>
+                <tr>
                     <td class="totals-label">{{ invoice.tax_name }} ({{ invoice.tax_rate }}%)</td>
-                    <td class="totals-value">{{ format_money(invoice.tax_amount, invoice.currency_code) }}</td>
+                    <td class="totals-value">{{ money(invoice.tax_amount) }}</td>
                 </tr>
                 {% endif %}
-                <tr class="total-final">
-                    <td class="totals-label">Total Due</td>
-                    <td class="totals-value">{{ format_money(invoice.total, invoice.currency_code) }}</td>
+                {% if is_quote or is_cancelled %}
+                <tr class="headline{{ ' void' if is_cancelled }}">
+                    <td class="totals-label">{{ 'Quote Total' if is_quote else 'Total' }}</td>
+                    <td class="totals-value">{{ money(invoice.total) }}</td>
                 </tr>
+                {% elif amount_paid > 0 %}
+                <tr>
+                    <td class="totals-label">Total</td>
+                    <td class="totals-value">{{ money(invoice.total) }}</td>
+                </tr>
+                <tr>
+                    <td class="totals-label">Paid</td>
+                    <td class="totals-value">&minus;{{ money(amount_paid) }}</td>
+                </tr>
+                <tr class="headline">
+                    <td class="totals-label">Balance Due</td>
+                    <td class="totals-value">{{ money(amount_due) }}</td>
+                </tr>
+                {% else %}
+                <tr class="headline">
+                    <td class="totals-label">Total Due</td>
+                    <td class="totals-value">{{ money(invoice.total) }}</td>
+                </tr>
+                {% endif %}
+                {% if is_cancelled %}
+                <tr>
+                    <td class="totals-note" colspan="2">
+                        This {{ 'quote' if is_quote else 'invoice' }} was cancelled.
+                        {% if not is_quote %}No payment is due.{% endif %}
+                        {% if amount_paid > 0 %}{{ money(amount_paid) }} was received.{% endif %}
+                    </td>
+                </tr>
+                {% elif is_settled %}
+                <tr>
+                    <td class="totals-note settled" colspan="2">Paid in full{% if paid_date %} on {{ long_date(paid_date) }}{% endif %}</td>
+                </tr>
+                {% endif %}
             </table>
         </div>
 
         <!-- Payment Instructions & Notes -->
-        <div class="info-sections">
+        {% if payment_instructions or payment_link_url %}
+        <div class="info-block payment">
+            <div class="info-title">{{ 'Payment Details' if payment_instructions else 'Pay Online' }}</div>
+            {% if payment_instructions %}
+            <div class="info-text">{{ payment_instructions }}</div>
+            {% endif %}
             {% if payment_link_url %}
-            <div class="info-block payment">
-                <div class="info-title">Pay Online</div>
-                <div class="info-text">
-                    <a href="{{ payment_link_url }}" class="pay-link">Pay this invoice online</a>
-                </div>
-            </div>
-            {% endif %}
-            {% if show_payment_instructions and payment_instructions %}
-            <div class="info-block payment">
-                <div class="info-title">Payment Details</div>
-                <div class="info-text">{{ payment_instructions }}</div>
-            </div>
-            {% endif %}
-            {% if amount_paid and amount_paid > 0 %}
-            <div class="info-block payment">
-                <div class="info-title">Payments Received</div>
-                <div class="info-text">
-                    Paid to date: {{ format_money(amount_paid, invoice.currency_code) }}<br>
-                    <strong>Balance due: {{ format_money(amount_due, invoice.currency_code) }}</strong>
-                </div>
-            </div>
-            {% endif %}
-            {% if invoice.notes or business.default_notes %}
-            <div class="info-block">
-                <div class="info-title">Notes</div>
-                <div class="info-text">{{ invoice.notes or business.default_notes }}</div>
-            </div>
+            <a href="{{ payment_link_url }}" class="pay-link">Pay this invoice online</a>
             {% endif %}
         </div>
-
-        <!-- Footer -->
-        <div class="footer">
-            <div class="footer-text">Thank you for your business!</div>
-            {% if business.email or business.phone %}
-            <div class="footer-contact">
-                {% if business.email %}{{ business.email }}{% endif %}{% if business.email and business.phone %} · {% endif %}{% if business.phone %}{{ business.phone }}{% endif %}
-            </div>
-            {% endif %}
+        {% endif %}
+        {% if invoice.notes or business.default_notes %}
+        <div class="info-block">
+            <div class="info-title">Notes</div>
+            <div class="info-text">{{ invoice.notes or business.default_notes }}</div>
         </div>
+        {% endif %}
     </div>
 </body>
 </html>
