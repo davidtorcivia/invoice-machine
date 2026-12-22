@@ -628,4 +628,7 @@ async def get_invoice_pdf(
         pdf_path,
         media_type="application/pdf",
         filename=filename,
+        # Without it a browser guesses a lifetime from the file's age and can hand
+        # back the document from before a correction.
+        headers={"Cache-Control": "no-store"},
     )

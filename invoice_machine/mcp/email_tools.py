@@ -10,6 +10,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from invoice_machine.database import BusinessProfile
 from invoice_machine.service import email as email_service
 from invoice_machine.service.invoices import InvoiceService
+from invoice_machine.service.reminders import send_reminder_now
 
 from .annotations import OUTWARD, READ_ONLY, READ_ONLY_REMOTE, UPDATE
 from .confirmations import Confirmation, confirmed, ensure_confirmed
@@ -25,9 +26,13 @@ async def _confirm_send(
     async with get_session() as session:
         invoice = await InvoiceService.get_invoice(session, invoice_id)
         number = invoice.invoice_number if invoice else invoice_id
-        # Mirror EmailService.send_invoice's own resolution so the address
-        # quoted in the prompt is the one that will actually receive the mail.
-        to = recipient_email or (invoice.client_email if invoice else None)
+        # The service's own resolution, so the address quoted in the prompt is
+        # the one that will actually receive the mail.
+        to = (
+            await email_service.invoice_recipient(session, invoice, recipient_email)
+            if invoice
+            else recipient_email
+        )
 
     return confirmed(
         ctx,
@@ -61,6 +66,40 @@ async def send_invoice_email(
             subject=subject,
             body=body,
         )
+    if result.get("not_found"):
+        raise ToolError(result["error"])
+    return result
+
+
+async def _confirm_reminder(invoice_id: int, ctx: Context) -> Confirmation | Elicit[Confirmation]:
+    """Ask before a reminder leaves for a real inbox."""
+    async with get_session() as session:
+        invoice = await InvoiceService.get_invoice(session, invoice_id)
+        number = invoice.invoice_number if invoice else invoice_id
+        to = await email_service.invoice_recipient(session, invoice) if invoice else None
+
+    return confirmed(
+        ctx,
+        f"Send a payment reminder for invoice {number} to {to or 'the client on file'}? "
+        "The email cannot be recalled once sent.",
+    )
+
+
+@mcp.tool(annotations=OUTWARD)
+async def send_invoice_reminder(
+    invoice_id: int,
+    confirmation: Annotated[Confirmation, Resolve(_confirm_reminder)],
+) -> dict:
+    """
+    Email a payment reminder for one sent or overdue invoice now.
+
+    Works whether or not automatic reminders are on, and uses the reminder
+    template. The schedule will not chase the same client again that day.
+    """
+    ensure_confirmed(confirmation, "Sending this reminder")
+
+    async with get_session() as session:
+        result = await send_reminder_now(session, invoice_id)
     if result.get("not_found"):
         raise ToolError(result["error"])
     return result

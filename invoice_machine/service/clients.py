@@ -6,6 +6,7 @@ from sqlalchemy import and_, asc, case, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from invoice_machine.database import BusinessProfile, Client, Invoice, RecurringSchedule
+from invoice_machine.email import sanitize_recipients
 from invoice_machine.service.common import (
     BILLED_STATUSES,
     OWED_STATUSES,
@@ -94,6 +95,12 @@ def _set_headline_currency(entry: dict, default_cur: str) -> None:
     totals = by_currency.get(dominant, {})
     for name in ("invoiced", "paid", "outstanding"):
         entry[f"total_{name}"] = Decimal(totals.get(name, "0.00"))
+
+
+def _validate_email(value: str | None) -> None:
+    """Refuse an address no invoice could be sent to, while someone is there to fix it."""
+    if value and value.strip():
+        sanitize_recipients(value)
 
 
 class ClientService:
@@ -286,6 +293,7 @@ class ClientService:
         fields = ClientService._normalize_fields(
             {k: v for k, v in kwargs.items() if k in ClientService._WRITABLE_FIELDS}
         )
+        _validate_email(fields.get("email"))
         client = Client(**fields)
         session.add(client)
         await session.commit()
@@ -303,6 +311,9 @@ class ClientService:
         if not client:
             return None
 
+        # Only a changed address: a client already holding an unusual one must stay editable.
+        if kwargs.get("email") != client.email:
+            _validate_email(kwargs.get("email"))
         for key, value in ClientService._normalize_fields(kwargs).items():
             if key not in ClientService._WRITABLE_FIELDS:
                 continue

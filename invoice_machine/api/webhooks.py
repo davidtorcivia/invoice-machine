@@ -9,9 +9,10 @@ body until that signature verifies.
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from invoice_machine.database import BusinessProfile, Invoice, get_session
+from invoice_machine.database import BusinessProfile, Invoice, Payment, get_session
 from invoice_machine.rate_limit import limiter
 from invoice_machine.service.payments import PaymentService
 
@@ -56,11 +57,19 @@ async def _verify_stripe_event(request: Request, session: AsyncSession) -> dict:
 
 async def _record_stripe_payment(session: AsyncSession, details: dict) -> dict:
     """Record the payment an actionable event describes, returning the webhook reply."""
-    # Idempotency: Stripe retries until it gets a 2xx, so the same event id can
-    # arrive several times. The unique (provider, external_id) index and this
-    # pre-check together ensure one event records at most one payment.
-    existing = await PaymentService.find_by_external_id(session, "stripe", details["external_id"])
-    if existing is not None:
+    from invoice_machine.service.stripe_links import event_payment_date
+
+    # Idempotency: Stripe retries until it gets a 2xx and can send two events for one
+    # checkout. New rows are keyed by checkout session, so the unique (provider,
+    # external_id) index stops two events arriving at once. Rows from before that
+    # hold the event id there and the session id in reference.
+    matches = [Payment.external_id.in_([details["external_id"], details["event_id"]])]
+    if details["session_id"]:
+        matches.append(Payment.reference == details["session_id"])
+    existing = await session.execute(
+        select(Payment.id).where(Payment.provider == "stripe", or_(*matches)).limit(1)
+    )
+    if existing.first() is not None:
         return {"received": True, "handled": True, "duplicate": True}
 
     invoice = await session.get(Invoice, details["invoice_id"])
@@ -78,7 +87,7 @@ async def _record_stripe_payment(session: AsyncSession, details: dict) -> dict:
             session,
             details["invoice_id"],
             amount=details["amount"],
-            payment_date=details["payment_date"],
+            payment_date=event_payment_date(details["created"], await BusinessProfile.get(session)),
             method="stripe",
             reference=details.get("session_id"),
             provider="stripe",
@@ -102,7 +111,7 @@ async def _record_stripe_payment(session: AsyncSession, details: dict) -> dict:
         logger.error(
             "Stripe payment received for unknown invoice %s (event %s)",
             details["invoice_id"],
-            details["external_id"],
+            details["event_id"],
         )
         return {"received": True, "handled": False, "reason": "invoice not found"}
 

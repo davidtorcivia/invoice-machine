@@ -11,6 +11,7 @@ export const placeholderDescriptions = [
   { code: '{amount_due}', description: 'Formatted outstanding balance' },
   { code: '{amount_paid}', description: 'Formatted amount already paid' },
   { code: '{payment_link}', description: 'Permanent pay link, if one was created' },
+  { code: '{payment_summary}', description: 'Amount due, due date and pay link, as they apply' },
   { code: '{due_date}', description: 'Due date as "Month DD, YYYY"' },
   { code: '{issue_date}', description: 'Issue date as "Month DD, YYYY"' },
   { code: '{your_name}', description: 'Your name from the business profile' },

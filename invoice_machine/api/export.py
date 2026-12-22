@@ -1,11 +1,13 @@
 """CSV export endpoints for accounting/tax-time workflows."""
 
+import json
 from collections.abc import AsyncIterator
 from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from invoice_machine.database import get_session
 from invoice_machine.rate_limit import limiter
@@ -30,14 +32,26 @@ async def _batched(rows: AsyncIterator[str]) -> AsyncIterator[str]:
         yield "".join(buffer)
 
 
+def _encode_json(content: dict) -> bytes:
+    """Encode as JSONResponse does, but callable off the event loop.
+
+    A large account's bundle is tens of megabytes and encoding it stalls every
+    other request.
+    """
+    return json.dumps(content, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode(
+        "utf-8"
+    )
+
+
 @router.get("/books-machine.json")
 @limiter.limit("5/minute")
 async def export_books_machine(request: Request, session: AsyncSession = Depends(get_session)):
     """Download every record as a Books Machine import bundle."""
     bundle = await build_books_machine_bundle(session)
     filename = f"books-machine-import-{(await business_today(session)).isoformat()}.json"
-    return JSONResponse(
-        bundle,
+    return Response(
+        await run_in_threadpool(_encode_json, bundle),
+        media_type="application/json",
         headers={
             "Content-Disposition": f'attachment; filename="{filename}"',
             "Cache-Control": "no-store",

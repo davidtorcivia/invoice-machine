@@ -314,7 +314,7 @@ export const helpSections = [
 <h3>Backups</h3>
 <p>Manage backups in <strong>Settings</strong> &gt; <strong>Backup &amp; Restore</strong>:</p>
 <ul>
-  <li><strong>Automatic backups</strong> run daily; old backups are pruned after the configured retention period</li>
+  <li><strong>Automatic backups</strong> run daily, or at the next start if the app was off; old backups are pruned after the configured retention period. The section heading shows the age of the last backup, in red when one was missed</li>
   <li><strong>Create Backup</strong> takes a manual backup at any time</li>
   <li>Optionally upload backups to <strong>S3-compatible storage</strong> (AWS S3, Backblaze B2, MinIO, etc.)</li>
   <li>Each backup can be <strong>downloaded</strong>, <strong>restored</strong>, or deleted from the list; restoring creates a pre-restore backup automatically and brings the schema up to date, so a backup from an older release comes back usable</li>

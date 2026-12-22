@@ -33,6 +33,8 @@ class BackupSchema(BaseModel):
     created_at: str
     compressed: bool = True
     location: str = "local"
+    # An automatic safety copy taken before a restore.
+    pre_restore: bool = False
 
 
 class BackupResult(BaseModel):
@@ -249,6 +251,7 @@ async def list_backups(
                 created_at=b["created_at"],
                 compressed=b.get("compressed", True),
                 location="local",
+                pre_restore=b.get("pre_restore", False),
             )
         )
 

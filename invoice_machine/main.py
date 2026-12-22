@@ -1,13 +1,19 @@
 """FastAPI application entry point."""
 
 import asyncio
+import gzip
 import logging
+import mimetypes
+import os
 import sys
+from functools import lru_cache
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.applications import Starlette
 from starlette.routing import Route
+from starlette.staticfiles import NotModifiedResponse, StaticFiles
 
 from invoice_machine import __version__
 from invoice_machine.api import (
@@ -151,8 +157,59 @@ async def skill_manifest(request: Request):
     return Response(content, media_type="text/markdown")
 
 
+# FileResponse sets validators but never answers 304; this knows the rules.
+_conditional = StaticFiles(directory=STATIC_DIR, check_dir=False)
+# Below this the gzip header costs about what compression saves.
+_GZIP_MIN_BYTES = 1000
+
+
+@lru_cache(maxsize=256)
+def _gzipped(path: Path, mtime_ns: int) -> bytes:
+    """A built asset compressed once per build; mtime_ns keys out a replaced file."""
+    return gzip.compress(path.read_bytes(), mtime=0)
+
+
+def _static_response(request: Request, file_path: Path) -> Response:
+    """Serve a built file with validators, caching rules and compression.
+
+    Only these files are compressed, not responses in general: PDFs and backups are
+    compressed already, and the MCP streams must not be buffered.
+    """
+    stat = os.stat(file_path)
+    response: Response = FileResponse(file_path, stat_result=stat)
+    media_type = mimetypes.guess_type(file_path)[0] or ""
+    is_text = media_type.startswith("text/") or media_type in (
+        "application/javascript",
+        "application/json",
+        "image/svg+xml",
+    )
+    if is_text and stat.st_size >= _GZIP_MIN_BYTES:
+        response.headers["Vary"] = "Accept-Encoding"
+        if "gzip" in request.headers.get("accept-encoding", "").lower():
+            response = Response(
+                _gzipped(file_path, stat.st_mtime_ns),
+                media_type=media_type,
+                headers={
+                    "Content-Encoding": "gzip",
+                    "Vary": "Accept-Encoding",
+                    "Last-Modified": response.headers["last-modified"],
+                    # Different bytes, so a different strong validator.
+                    "ETag": f'{response.headers["etag"][:-1]}-gzip"',
+                },
+            )
+    # Names under _app/immutable carry a content hash. Everything else keeps its name
+    # across upgrades, so without no-cache a browser goes on running the old app.
+    hashed = file_path.is_relative_to(STATIC_DIR_RESOLVED / "_app" / "immutable")
+    response.headers["Cache-Control"] = (
+        "public, max-age=31536000, immutable" if hashed else "no-cache"
+    )
+    if _conditional.is_not_modified(response.headers, request.headers):
+        return NotModifiedResponse(response.headers)
+    return response
+
+
 @app.get("/{path:path}")
-async def serve_spa(path: str):
+def serve_spa(request: Request, path: str):
     """Serve static files or fall back to index.html for SPA routing."""
     if path:
         file_path = (STATIC_DIR / path).resolve()
@@ -162,11 +219,16 @@ async def serve_spa(path: str):
             return JSONResponse({"detail": "Not found"}, status_code=404)
 
         if file_path.is_file():
-            return FileResponse(file_path)
+            return _static_response(request, file_path)
 
-    index_path = STATIC_DIR / "index.html"
+        # index.html in place of a missing script or API route is a 200 that
+        # fails later, as a MIME type or JSON error.
+        if path.split("/", 1)[0] in ("_app", "api"):
+            return JSONResponse({"detail": "Not found"}, status_code=404)
+
+    index_path = STATIC_DIR_RESOLVED / "index.html"
     if index_path.is_file():
-        return FileResponse(index_path)
+        return _static_response(request, index_path)
 
     return JSONResponse({"detail": "Not found"}, status_code=404)
 

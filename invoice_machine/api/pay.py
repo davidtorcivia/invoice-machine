@@ -16,6 +16,7 @@ from invoice_machine.config import get_settings
 from invoice_machine.database import BusinessProfile, Invoice, get_session
 from invoice_machine.rate_limit import limiter
 from invoice_machine.service.common import format_currency
+from invoice_machine.service.email import invoice_recipient
 from invoice_machine.service.stripe_links import StripeError, create_payment_link
 
 logger = logging.getLogger(__name__)
@@ -76,7 +77,14 @@ async def pay_invoice(
     title = f"Invoice {invoice.invoice_number}"
 
     if result == "paid":
-        return _page(title, f"Thank you. Your payment to {sender} was received.")
+        if invoice.amount_due <= 0:
+            return _page(title, f"Thank you. Your payment to {sender} was received.")
+        # Stripe redirects here before its webhook arrives, and a bank debit can take
+        # days or fail. No pay button: the client could pay twice.
+        return _page(
+            title,
+            f"Thank you. Your payment was submitted. {sender} will confirm once it clears.",
+        )
     if invoice.status == "cancelled":
         return _page(title, f"This invoice was cancelled. Please contact {sender}.")
     if invoice.amount_due <= 0:
@@ -95,7 +103,12 @@ async def pay_invoice(
     if not profile.payments_enabled or not base_url:
         return _page(title, f"Online payment is not available. Please contact {sender}.")
     try:
-        link = await create_payment_link(profile, invoice, base_url)
+        link = await create_payment_link(
+            profile,
+            invoice,
+            base_url,
+            customer_email=await invoice_recipient(session, invoice),
+        )
     except StripeError:
         logger.warning("Pay page could not start a checkout for invoice %s", invoice.id)
         return _page(

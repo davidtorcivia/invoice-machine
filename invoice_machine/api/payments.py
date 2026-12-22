@@ -1,6 +1,5 @@
 """Payments API endpoints (partial payments and A/R aging)."""
 
-import secrets
 from datetime import date
 from decimal import Decimal
 
@@ -190,65 +189,18 @@ async def create_payment_link(
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     """Give an invoice its permanent pay link, creating it on first use."""
-    from invoice_machine.config import get_settings
     from invoice_machine.database import BusinessProfile
-    from invoice_machine.service.stripe_links import StripeError, pay_page_url
-    from invoice_machine.service.stripe_links import (
-        create_payment_link as create_stripe_link,
-    )
-    from invoice_machine.utils import utc_now
+    from invoice_machine.service.stripe_links import StripeError, create_invoice_payment_link
 
     invoice = await InvoiceService.get_invoice(session, invoice_id)
     if not invoice:
         raise HTTPException(status_code=404, detail="Invoice not found")
 
-    if invoice.document_type == "quote":
-        # A quote is a proposal, not a bill; the checkout flow, PDF and email all
-        # treat it that way already. Refuse here rather than collect money that
-        # has no receivable to settle.
-        raise HTTPException(
-            status_code=400,
-            detail="Quotes cannot have payment links. Convert the quote to an invoice first.",
-        )
-    if invoice.status == "cancelled":
-        # The webhook refuses payments on cancelled invoices, so the money would
-        # arrive with nothing recording it.
-        raise HTTPException(status_code=400, detail="Cancelled invoices cannot be paid online.")
-
     profile = await BusinessProfile.get_or_create(session)
-    if not profile.payments_enabled:
-        raise HTTPException(
-            status_code=400,
-            detail="Online payments are not enabled. Configure them in settings.",
-        )
-    if (profile.payments_provider or "stripe") != "stripe":
-        raise HTTPException(
-            status_code=400,
-            detail=f"Unsupported payment provider: {profile.payments_provider}",
-        )
-    if invoice.amount_due <= 0:
-        raise HTTPException(status_code=400, detail="Invoice has no outstanding balance")
-
-    base_url = (profile.app_base_url or get_settings().app_base_url or "").rstrip("/")
-    if not base_url.startswith(("https://", "http://")):
-        raise HTTPException(
-            status_code=400,
-            detail="Set the app base URL in settings first: the link points back to this app.",
-        )
-
-    if not invoice.payment_link_id:
-        invoice.payment_link_id = secrets.token_urlsafe(24)
     try:
-        # One session now so a Stripe misconfiguration shows up here, not to the client.
-        await create_stripe_link(profile, invoice, base_url)
-    except StripeError as exc:
+        url = await create_invoice_payment_link(session, profile, invoice)
+    except (ValueError, StripeError) as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-
-    url = pay_page_url(base_url, invoice.payment_link_id)
-    if invoice.payment_link_url != url:
-        invoice.payment_link_url = url
-        invoice.payment_link_created_at = utc_now()
-    await session.commit()
 
     return {
         "invoice_id": invoice.id,

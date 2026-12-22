@@ -9,6 +9,7 @@
    * @typedef {Object} Props
    * @property {string} [title]
    * @property {string} [subtitle]
+   * @property {boolean} [subtitleWarning] show the subtitle as a problem to act on
    * @property {boolean} [open]
    * @property {string | null} [icon]
    * @property {import('svelte').Snippet} [children]
@@ -18,6 +19,7 @@
   let {
     title = '',
     subtitle = '',
+    subtitleWarning = false,
     open = $bindable(false),
     icon = null,
     children
@@ -37,7 +39,7 @@
       <div class="collapsible-text">
         <h3>{title}</h3>
         {#if subtitle}
-          <p class="collapsible-subtitle">{subtitle}</p>
+          <p class="collapsible-subtitle" class:warning={subtitleWarning}>{subtitle}</p>
         {/if}
       </div>
     </div>
@@ -94,6 +96,11 @@
     margin: 0.25rem 0 0 0;
     font-size: 0.8125rem;
     color: var(--color-text-tertiary);
+  }
+
+  .collapsible-subtitle.warning {
+    color: var(--color-danger);
+    font-weight: 500;
   }
 
   .collapsible-text {
