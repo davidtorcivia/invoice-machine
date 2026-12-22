@@ -4,6 +4,8 @@ import sqlite3
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 
@@ -663,3 +665,182 @@ def test_migration_024_keeps_exact_tax_rates_and_records_known_history(tmp_path)
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
     finally:
         conn.close()
+
+
+def _seed_at_023(db_file, sql, then="SELECT 1"):
+    """Insert at 022, whose columns may be left out, and let 023 fill them in."""
+    for target, script in (("022_permanent_pay_links", sql), ("023_enforce_not_null", then)):
+        result = _upgrade(db_file, target)
+        assert result.returncode == 0, result.stderr
+        conn = sqlite3.connect(str(db_file))
+        conn.executescript(script)
+        conn.commit()
+        conn.close()
+
+
+def test_migration_024_keeps_shared_links_on_drafts_working(tmp_path):
+    """Links worked on drafts before; now a client only sees what was sent."""
+    db_file = tmp_path / "links.db"
+    _seed_at_023(
+        db_file,
+        """
+        INSERT INTO invoices (id, invoice_number, issue_date, due_date, status,
+            payment_link_id, payment_link_created_at) VALUES
+            (1, 'SHARED', '2026-01-01', '2026-02-01', 'draft', 'tok1', '2026-01-05 10:00:00'),
+            (2, 'PLAIN', '2026-01-01', '2026-02-01', 'draft', NULL, NULL),
+            (3, 'SENT', '2026-01-01', '2026-02-01', 'sent', 'tok3', '2026-01-05 10:00:00');
+        """,
+    )
+    result = _upgrade(db_file, "head")
+    assert result.returncode == 0, result.stderr
+
+    conn = sqlite3.connect(str(db_file))
+    try:
+        rows = conn.execute("SELECT id, first_sent_at, status FROM invoices ORDER BY id")
+        # When the third was sent is still unknown, so it is not made up.
+        assert rows.fetchall() == [
+            (1, "2026-01-05 10:00:00", "draft"),
+            (2, None, "draft"),
+            (3, None, "sent"),
+        ]
+    finally:
+        conn.close()
+
+
+def test_migration_024_repairs_a_search_index_that_would_block_it(tmp_path):
+    """An index out of step fails any UPDATE as "database disk image is malformed"."""
+    db_file = tmp_path / "index.db"
+    _seed_at_023(
+        db_file,
+        """
+        INSERT INTO invoices (invoice_number, issue_date, notes) VALUES
+            ('A-1', '2026-01-01', 'zebra'), ('A-2', '2026-01-01', 'giraffe');
+        """,
+        then="INSERT INTO invoices_fts(invoices_fts) VALUES('delete-all');",
+    )
+    result = _upgrade(db_file, "head")
+    assert result.returncode == 0, result.stderr
+
+    conn = sqlite3.connect(str(db_file))
+    try:
+        found = conn.execute("SELECT rowid FROM invoices_fts WHERE invoices_fts MATCH 'giraffe'")
+        assert found.fetchall() == [(2,)]
+    finally:
+        conn.close()
+
+
+def _reminders_after_024(db_file, *, enabled=1, offsets=None, timezone="UTC"):
+    """Upgrade a database of late and upcoming invoices; {number: reminders_sent}."""
+    from datetime import UTC, datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    today = datetime.now(UTC).astimezone(ZoneInfo(timezone)).date()
+
+    def due(days):
+        return (today - timedelta(days=days)).isoformat()
+
+    # number, client_email, days past due, status, type, total, amount_paid, already sent
+    rows = [
+        ("blank", None, 10, "overdue", "invoice", 100, 0, None),
+        ("spaces", "  ", 10, "sent", "invoice", 100, 40, None),
+        ("several", "a@x.test; b@x.test", 10, "overdue", "invoice", 100, 0, None),
+        ("unusable", "a@x", 10, "overdue", "invoice", 100, 0, None),
+        ("old", None, 270, "overdue", "invoice", 100, 0, None),
+        ("today", None, 1, "sent", "invoice", 100, 0, None),
+        ("ahead", None, -30, "sent", "invoice", 100, 0, None),
+        ("recorded", "a@x.test, b@x.test", 10, "overdue", "invoice", 100, 0, "[-3, 5]"),
+        ("normal", "a@x.test", 10, "overdue", "invoice", 100, 0, None),
+        ("normal recorded", " a@x.test ", 10, "overdue", "invoice", 100, 0, "[-3]"),
+        ("draft", None, 10, "draft", "invoice", 100, 0, None),
+        ("quote", None, 10, "sent", "quote", 100, 0, None),
+        ("settled", None, 10, "sent", "invoice", 100, 100, None),
+    ]
+    result = _upgrade(db_file, "022_permanent_pay_links")
+    assert result.returncode == 0, result.stderr
+    conn = sqlite3.connect(str(db_file))
+    conn.execute(
+        "INSERT INTO business_profile (id, name, reminders_enabled, reminder_offsets, "
+        "business_timezone) VALUES (1, 'Biz', ?, ?, ?)",
+        (enabled, offsets, timezone),
+    )
+    for number, email, days, status, kind, total, paid, sent in rows:
+        conn.execute(
+            "INSERT INTO invoices (invoice_number, client_email, issue_date, due_date, status, "
+            "document_type, total, amount_paid, reminders_sent, updated_at) "
+            "VALUES (?, ?, '2026-01-01', ?, ?, ?, ?, ?, ?, '2026-01-02 03:04:05')",
+            (number, email, due(days), status, kind, total, paid, sent),
+        )
+    conn.commit()
+    conn.close()
+
+    result = _upgrade(db_file, "head")
+    assert result.returncode == 0, result.stderr
+    return _read_reminders(db_file)
+
+
+def _read_reminders(db_file):
+    import json
+
+    conn = sqlite3.connect(str(db_file))
+    try:
+        rows = conn.execute(
+            "SELECT invoice_number, reminders_sent, last_reminder_sent_at, updated_at FROM invoices"
+        ).fetchall()
+        # Nothing was emailed, and the invoice itself did not change.
+        assert {row[2:] for row in rows} == {(None, "2026-01-02 03:04:05")}
+        assert conn.execute(
+            "SELECT COUNT(*) FROM invoice_events WHERE type = 'reminder_sent'"
+        ).fetchone() == (0,)
+        return {row[0]: json.loads(row[1]) if row[1] else None for row in rows}
+    finally:
+        conn.close()
+
+
+def test_migration_024_does_not_chase_invoices_that_never_could_be(tmp_path):
+    """The previous version could not email these; the first start must not send a backlog."""
+    db_file = tmp_path / "reminders.db"
+    expected = {
+        "blank": [-3, 1, 7],
+        "spaces": [-3, 1, 7],
+        "several": [-3, 1, 7],
+        "unusable": [-3, 1, 7],
+        "old": [-3, 1, 7, 14],
+        "today": [-3, 1],
+        "ahead": None,
+        "recorded": [-3, 1, 5, 7],
+        # These were being chased, and stay so.
+        "normal": None,
+        "normal recorded": [-3],
+        "draft": None,
+        "quote": None,
+        "settled": None,
+    }
+    assert _reminders_after_024(db_file) == expected
+
+    # Going back and upgrading again changes nothing.
+    result = _upgrade(
+        db_file,
+        "head",
+        prelude="from alembic.config import Config; from alembic import command; "
+        "command.downgrade(Config('alembic.ini'), '023_enforce_not_null')",
+    )
+    assert result.returncode == 0, result.stderr
+    assert "Running upgrade 023_enforce_not_null -> 024_delivery_record" in result.stderr
+    assert _read_reminders(db_file) == expected
+
+
+def test_migration_024_reads_custom_offsets_and_the_reminder_switch(tmp_path):
+    custom = _reminders_after_024(tmp_path / "custom.db", offsets="[-40, 10, 11]")
+    # Ten days late is offset 10 itself; the one 30 days ahead has passed -40.
+    assert (custom["blank"], custom["ahead"], custom["normal"]) == ([-40, 10], [-40], None)
+
+    off = _reminders_after_024(tmp_path / "off.db", enabled=0)
+    assert off["blank"] is None
+    assert off["recorded"] == [-3, 5]
+
+
+# 26 hours apart, so whatever the time, one of them is not on the UTC date.
+@pytest.mark.parametrize("timezone", ["Pacific/Kiritimati", "Etc/GMT+12"])
+def test_migration_024_counts_days_in_the_business_timezone(tmp_path, timezone):
+    sent = _reminders_after_024(tmp_path / "zone.db", offsets="[1, 2]", timezone=timezone)
+    assert sent["today"] == [1]

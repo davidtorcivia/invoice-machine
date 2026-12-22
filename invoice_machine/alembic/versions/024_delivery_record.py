@@ -9,13 +9,22 @@ recovered. Totals are deliberately not recomputed: issued documents stay as sent
 The PDF template lost line items under its footer, and cached files keep the
 damage, so every cached PDF is marked for re-rendering on next use.
 
+Two rules that are new in this version would otherwise act on old invoices the moment
+it starts: clients no longer see a draft that was never sent, and reminders go to the
+client's current address. Drafts whose link was already shared stay visible, and
+reminders that passed while an invoice had no usable address are not sent in arrears.
+
 Revision ID: 024_delivery_record
 Revises: 023_enforce_not_null
 Create Date: 2026-12-22
 
 """
 
+import json
+import re
 from collections.abc import Sequence
+from datetime import UTC, date, datetime
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import sqlalchemy as sa
 from alembic import op
@@ -55,6 +64,71 @@ def _retype_tax_rates(old: sa.types.TypeEngine, new: sa.types.TypeEngine) -> Non
             raise RuntimeError(f"Triggers on {table} were not restored: {sorted(missing)}")
 
 
+# The one address the previous version could send to, and the offsets it used when none
+# were set. Copied: a migration must not change when the app's own rules do.
+_OLD_ADDRESS = re.compile(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}")
+_OLD_DEFAULT_OFFSETS = (-3, 1, 7, 14)
+
+
+def _offsets(stored: str | None) -> set[int]:
+    """Reminder offsets from their JSON column; unreadable ones count as none."""
+    try:
+        parsed = json.loads(stored or "[]")
+    except ValueError:
+        return set()
+    values = parsed if isinstance(parsed, list) else []
+    return {int(value) for value in values if isinstance(value, int | float)}
+
+
+def _business_today(timezone: str | None) -> date:
+    try:
+        zone = ZoneInfo(timezone or "UTC")
+    except (ZoneInfoNotFoundError, ValueError):
+        zone = ZoneInfo("UTC")
+    return datetime.now(UTC).astimezone(zone).date()
+
+
+def _skip_reminders_never_sendable(conn: sa.Connection) -> None:
+    """Mark reminders that came due while an invoice had no usable address as sent.
+
+    The previous version read only the address copied onto the invoice, so one without a
+    usable copy was never chased. This one also finds the client's current address and
+    accepts several, and would mail all those clients on first start, however old the
+    invoice. The next offset still goes out.
+    """
+    profile = conn.execute(
+        sa.text(
+            "SELECT reminder_offsets, business_timezone FROM business_profile "
+            "WHERE reminders_enabled = 1"
+        )
+    ).first()
+    if profile is None:
+        return
+    offsets = _offsets(profile.reminder_offsets) or set(_OLD_DEFAULT_OFFSETS)
+    today = _business_today(profile.business_timezone)
+
+    owed = conn.execute(
+        sa.text(
+            "SELECT id, client_email, due_date, reminders_sent FROM invoices "
+            "WHERE document_type = 'invoice' AND status IN ('sent', 'overdue') "
+            "AND due_date IS NOT NULL AND COALESCE(amount_paid, 0) < total"
+        )
+    ).fetchall()
+    for invoice in owed:
+        if _OLD_ADDRESS.fullmatch((invoice.client_email or "").strip()):
+            continue
+        elapsed = (today - date.fromisoformat(str(invoice.due_date)[:10])).days
+        sent = _offsets(invoice.reminders_sent)
+        passed = {offset for offset in offsets if offset <= elapsed}
+        if passed <= sent:
+            continue
+        # last_reminder_sent_at stays as it is: nothing was sent.
+        conn.execute(
+            sa.text("UPDATE invoices SET reminders_sent = :sent WHERE id = :id"),
+            {"sent": json.dumps(sorted(sent | passed)), "id": invoice.id},
+        )
+
+
 def upgrade() -> None:
     _retype_tax_rates(sa.DECIMAL(5, 2), sa.DECIMAL(6, 3))
 
@@ -83,8 +157,24 @@ def upgrade() -> None:
     )
     op.create_index("idx_invoice_events_invoice", "invoice_events", ["invoice_id", "created_at"])
 
-    # Only what the database already knows. When an old invoice was emailed was
-    # never recorded, so no such event is invented for it.
+    conn = op.get_bind()
+    # Every UPDATE below fires the search index's trigger, and an index out of step with
+    # its table fails that with "database disk image is malformed". The app would not
+    # start, over something a rebuild repairs.
+    if sa.inspect(conn).has_table("invoices_fts"):
+        op.execute("INSERT INTO invoices_fts(invoices_fts) VALUES('rebuild')")
+
+    # A link on a draft used to work and its card said to share it. Unsent drafts are now
+    # hidden from clients, so count these as sent when the link was made. That is the one
+    # guess here: if the draft was not shared, only its owner has the link.
+    op.execute(
+        "UPDATE invoices SET first_sent_at = COALESCE(payment_link_created_at, created_at) "
+        "WHERE status = 'draft' AND payment_link_id IS NOT NULL"
+    )
+    _skip_reminders_never_sendable(conn)
+
+    # Events hold only what the database already knows. When an old invoice was emailed
+    # was never recorded, so no such event is invented for it.
     op.execute(
         "INSERT INTO invoice_events (invoice_id, type, created_at) "
         "SELECT id, 'created', created_at FROM invoices"
