@@ -559,7 +559,7 @@ For the kind `payment_unrecorded`, `amount` is what the client paid through Stri
 GET /api/analytics/revenue?from_date=2025-01-01&to_date=2025-12-31&group_by=month
 ```
 `group_by`: `month` | `quarter` | `year`
-Returns totals (invoiced, paid, received, outstanding, draft, overdue) and breakdown by period. `paid` is what has been paid on the invoices issued in the period; `received` is the payments dated in it, which is the cash-basis figure.
+Returns totals (invoiced, paid, received, outstanding, draft, overdue) and breakdown by period. `paid` is what has been paid on the invoices issued in the period; `received` is the payments dated in it, which is the cash-basis figure. Neither counts payments on cancelled, draft or trashed invoices, so money kept from a cancelled job has to be added by hand. The payments CSV lists the payments on cancelled and draft invoices.
 
 ### Client lifetime value
 ```

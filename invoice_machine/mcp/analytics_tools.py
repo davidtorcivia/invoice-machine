@@ -62,6 +62,10 @@ async def get_revenue_summary(
     "paid" is everything paid so far on invoices ISSUED in the period, "received"
     is payments DATED in it. Use received for income in a tax year or month.
 
+    Neither counts payments on cancelled, draft or trashed invoices. Money kept from a
+    cancelled job, such as a deposit, is income to add by hand; the payments CSV
+    (export_csv) lists the payments on cancelled and draft invoices.
+
     Args:
         from_date: Start date (ISO format, defaults to start of current year)
         to_date: End date (ISO format, defaults to today in the business timezone)
