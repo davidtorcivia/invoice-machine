@@ -2,7 +2,6 @@
   import { run, preventDefault } from 'svelte/legacy';
 
   import { onMount, tick } from 'svelte';
-  import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { clientsApi, invoicesApi, profileApi } from '#lib/api.js';
   import { buildClientPayload, createClientDraft } from '#lib/clients/config.js';
@@ -250,8 +249,7 @@
       const invoice = await invoicesApi.create(invoiceData);
 
       toast.success(isQuote ? 'Quote created successfully' : 'Invoice created successfully');
-      guard.allowLeave();
-      goto(`/invoices/${invoice.id}`);
+      guard.leave(`/invoices/${invoice.id}`);
     } catch (error) {
       toast.error(error.message || 'Failed to create invoice');
     } finally {
@@ -295,8 +293,7 @@
 
   function confirmDiscard() {
     showDiscardModal = false;
-    guard.allowLeave();
-    goto('/invoices');
+    guard.leave('/invoices');
   }
 
   let defaultNotesText = $derived(profile?.default_notes || '');

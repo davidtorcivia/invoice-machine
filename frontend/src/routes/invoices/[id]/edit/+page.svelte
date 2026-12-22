@@ -3,7 +3,6 @@
 
   import { onMount, tick } from 'svelte';
   import { page } from '$app/state';
-  import { goto } from '$app/navigation';
   import { invoicesApi, profileApi } from '#lib/api.js';
   import { createLineItem, focusLineItem, lineItemDraft, readLineItems } from '#lib/invoices/lineItems.js';
   import { notesToSave, usesDefaultNotes } from '#lib/invoices/notes.js';
@@ -137,8 +136,7 @@
       dueDateBasis = `${issueDate}|${paymentTermsDays}`;
     } catch (error) {
       toast.error(error.message || 'Failed to load invoice');
-      guard.allowLeave();
-      goto('/invoices');
+      guard.leave('/invoices');
     } finally {
       loading = false;
     }
@@ -182,8 +180,7 @@
       });
 
       toast.success(`${documentLabel} updated successfully`);
-      guard.allowLeave();
-      goto(`/invoices/${invoiceId}`);
+      guard.leave(`/invoices/${invoiceId}`);
     } catch (error) {
       toast.error(error.message || `Failed to update ${documentLabel.toLowerCase()}`);
     } finally {
@@ -197,8 +194,7 @@
 
   function confirmDiscard() {
     showDiscardModal = false;
-    guard.allowLeave();
-    goto(`/invoices/${invoiceId}`);
+    guard.leave(`/invoices/${invoiceId}`);
   }
 </script>
 

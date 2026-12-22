@@ -992,6 +992,18 @@ await follow(`/invoices/${invoiceId}`, 2500);
 const lateReminder = await evaluate(dialogText);
 check('a late reminder dialog does not open on another invoice', lateReminder === undefined, lateReminder);
 
+// A save that finishes after the user left took them back to the invoice they had left.
+await goto(`/invoices/${otherInvoiceId}`);
+await follow(`/invoices/${invoiceId}/edit`);
+await slowDown(`/api/invoices/${invoiceId}`, 1500);
+await evaluate(clickButton('Save Changes'));
+await sleep(200);
+await evaluate('history.back()');
+await sleep(2500);
+const afterSave = await evaluate('location.pathname');
+drainEvents();
+check('a late save does not leave the page the user is on', afterSave === `/invoices/${otherInvoiceId}`, afterSave);
+
 // The panel is given two quotes to follow up, because neither can be made a week old here.
 await goto('/invoices');
 await slowDown(`/api/invoices/${invoiceId}/email-preview`, 1500);

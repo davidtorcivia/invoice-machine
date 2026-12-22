@@ -3,7 +3,6 @@
 
   import { onMount } from 'svelte';
   import { page } from '$app/state';
-  import { goto } from '$app/navigation';
   import { clientsApi } from '#lib/api.js';
   import { toast } from '#lib/stores.js';
   import { countries } from '#lib/data/countries.js';
@@ -43,7 +42,7 @@
       guard.snapshot();
     } catch (error) {
       toast.error(error.message || 'Failed to load client');
-      goto('/clients');
+      guard.leave('/clients');
     } finally {
       loading = false;
     }
@@ -59,8 +58,7 @@
     try {
       await clientsApi.update(clientId, buildClientPayload(draft, true));
       toast.success('Client updated successfully');
-      guard.allowLeave();
-      goto(`/clients/${clientId}`);
+      guard.leave(`/clients/${clientId}`);
     } catch (error) {
       toast.error(error.message || 'Failed to update client');
     } finally {
@@ -74,8 +72,7 @@
 
   function confirmDiscard() {
     showDiscardModal = false;
-    guard.allowLeave();
-    goto(`/clients/${clientId}`);
+    guard.leave(`/clients/${clientId}`);
   }
 </script>
 
