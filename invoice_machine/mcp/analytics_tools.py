@@ -12,6 +12,7 @@ from invoice_machine.service.attention import DEFAULT_ITEMS, needs_attention
 from invoice_machine.service.clients import ClientService
 from invoice_machine.service.common import format_currency, format_quantity, quantize_money
 from invoice_machine.service.invoices import InvoiceService
+from invoice_machine.service.line_history import past_line_items
 from invoice_machine.service.reminders import business_today
 
 from .annotations import READ_ONLY
@@ -97,6 +98,8 @@ async def get_client_invoice_context(
     """
     Get recent invoice history for a client, to draft new invoices matching
     their previous rates, descriptions, and payment terms.
+
+    For the latest price of one kind of work, use find_past_line_items.
     """
     async with get_session() as session:
         client = await ClientService.get_client(session, client_id)
@@ -159,6 +162,32 @@ async def get_client_invoice_context(
                 "average_invoice_formatted": format_currency(average_invoice, currency),
             },
         }
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def find_past_line_items(
+    query: str = "",
+    client_id: int | None = None,
+    currency_code: str | None = None,
+    limit: int = 20,
+) -> list[dict]:
+    """
+    Find line items billed or quoted before, with the latest price of each.
+
+    Use it to price new work consistently. The client's own lines come first at the
+    price they were last charged; same_client is false for a rate another client pays.
+
+    Args:
+        query: Words the description must contain; empty lists the most recent
+        client_id: Client the new document is for
+        currency_code: Currency of the new document (default: the client's, then the
+            business default). Prices in other currencies are never returned.
+        limit: Maximum lines to return (1-50)
+    """
+    async with get_session() as session:
+        return await past_line_items(
+            session, query=query, client_id=client_id, currency_code=currency_code, limit=limit
+        )
 
 
 @mcp.tool(annotations=READ_ONLY)

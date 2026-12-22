@@ -36,7 +36,7 @@
   <div class="form-row">
     <div class="form-group">
       <label for="email" class="label">Email</label>
-      <input id="email" type="email" class="input" placeholder="contact@example.com" bind:value={email} />
+      <input id="email" type="email" multiple class="input" placeholder="contact@example.com" bind:value={email} />
     </div>
 
     <div class="form-group">

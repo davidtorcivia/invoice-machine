@@ -8,14 +8,56 @@ Notable changes to Invoice Machine. Format based on
 
 ### Added
 
+- Clients can open a web page for each invoice and quote, without an account. It
+  shows what the PDF shows, offers the PDF as a download, and has a button to
+  pay when online payments are on. Turn on "Give clients a web page for each
+  invoice and quote" under Settings, Client links. Your Application URL has to
+  be an address clients can reach.
+- Clients can accept a quote on its page by typing their name, or decline it
+  with an optional reason, until its valid until date. The answer shows on the
+  quote and is emailed to you. Changing the quote's lines or tax afterwards
+  withdraws the answer. Accepting does not convert the quote.
+- "Replace link" on an invoice or quote issues a new link and turns the old one
+  off.
+- `{document_link}` in email templates: the link to the document's page.
+- API: `POST /api/invoices/{id}/client-link` and `/client-link/replace`, and
+  `client_links_enabled` on the business profile. MCP: `create_client_link`,
+  `replace_client_link`, and `client_links_enabled` in
+  `update_business_profile`.
+- An invoice's or quote's history notes when its link was opened, at most once a
+  day. Mail scanners open links too, so it does not prove anyone read it.
+- **Needs attention** on the dashboard: one list of what to deal with next, most
+  pressing first. It covers emails that failed, accepted quotes to convert,
+  overdue invoices, forgotten drafts, drafts a schedule created, quotes with no
+  answer after a week, and recent refusals. Each row has the one action that
+  settles it, and anything that sends email names the recipient first. Also
+  available as `GET /api/analytics/attention` and the `get_needs_attention` MCP
+  tool.
+- **Activity** on every invoice and quote: when it was created, emailed (and to
+  whom), reminded, paid, or changed. "Emailed" means your mail server accepted
+  the message, not that the client received it.
+- **Send reminder** on an unpaid invoice that is due or overdue.
+- The send dialog says when the document was already sent, and to whom.
+- `total_overdue` and a per-currency `overdue` in the dashboard summary.
+- Duplicate, on every invoice and quote. It opens New Invoice filled in with the
+  same client, line items, tax, currency, terms, notes and payment instructions,
+  dated today with a new number. Nothing is saved until you create it. The
+  client reference is left out, because a purchase order often covers only one
+  job. Also `POST /api/invoices/{id}/duplicate` and the MCP tool
+  `duplicate_invoice`, which create a draft.
+- Line item suggestions. Typing a description lists items you have billed before
+  with their latest price and unit, this client's first and only in the
+  invoice's currency. Choosing one fills in the price unless you already entered
+  one. Works in new and edited invoices and in recurring schedules. Also `GET
+  /api/line-history` and the MCP tool `find_past_line_items`.
 - Reports show money received in a period, by payment date, next to what has
   been paid on the invoices issued in it. The revenue API returns both, as
   `received` and `paid`. Use `received` for cash-basis tax.
 - `PUT /api/invoices/{id}` accepts `items`, the full list of line items. Lines
   with an `id` are updated, lines without one are added, and lines left out are
   deleted, together with the other fields in one transaction.
-- `GET /api/invoices/{id}/events` lists an invoice's history: created, status
-  changes, payments recorded and deleted, and quote conversion.
+- `GET /api/invoices/{id}/events` lists an invoice's history, which the Activity
+  card shows.
 - Client analytics include what each client owes, per currency.
 - Send a payment reminder on request: `POST /api/invoices/{id}/send-reminder`
   and the MCP tool `send_invoice_reminder`, which asks before sending. It works
@@ -68,6 +110,22 @@ Notable changes to Invoice Machine. Format based on
   decimals and adds the invoice history. Stored totals are not recalculated.
   Every PDF is rendered again the next time it is downloaded or emailed, in the
   new layout.
+- Payment links you have already sent now open the invoice's page, with a button
+  to pay, instead of going straight to Stripe.
+- `{payment_link}` is blank when the client cannot pay online, for example when
+  payments are off or the invoice is paid. Use `{document_link}` for a link that
+  is always there.
+- Changing the Application URL in Settings updates the links on existing
+  invoices and quotes.
+- A link can no longer be created while the Application URL is unset or points
+  at localhost.
+- The dashboard tiles are Outstanding, Overdue, Received this month, and Draft
+  invoices. The client count is gone; the Clients page still has it.
+- The `chase-overdue` prompt starts from the needs-attention list, so it knows
+  when each client was last reminded and which emails failed.
+- Currencies without a minor unit, such as the yen, are shown without decimals
+  ("1,081 JPY") in the app, PDFs, emails and formatted API fields. CSV exports
+  still use two decimals.
 - Unit prices finer than two decimals and tax rates finer than three are refused
   instead of silently rounded. Existing recurring schedules still round.
 - Invoices and recurring schedules created without a currency use the client's
@@ -75,8 +133,8 @@ Notable changes to Invoice Machine. Format based on
 - "Paid" in the revenue summary and client totals counts partial payments.
   Before, only fully paid invoices counted, so two Paid figures on the Reports
   page could disagree.
-- The dashboard's paid this month is the sum of payments dated this month in the
-  business timezone.
+- "Received this month" on the dashboard is the sum of payments dated this month
+  in the business timezone. It was the total of invoices paid this month.
 - The Overdue filter includes invoices past due that the hourly sweep has not
   marked yet, and the Sent filter leaves them out.
 - Changing the issue date keeps a due date you set yourself, unless it would
@@ -165,6 +223,14 @@ Notable changes to Invoice Machine. Format based on
 
 ### Fixed
 
+- A message refused by the mail server is explained in words instead of a raw
+  Python error.
+- Dashboard tiles no longer break amounts across lines on narrow windows.
+- One hourly line made the PDF head the whole quantity column "Hours". It now
+  says "Hours" only when every line is hourly; a mixed document says "Qty" and
+  marks the hours.
+- The tax line on invoices and PDFs shows 10% instead of 10.00%.
+- "Hours" was cut off in the line item type dropdown.
 - Marking an invoice paid twice at the same moment recorded two payments.
 - Lowering the total of an invoice marked paid left it overpaid when its lines
   were saved together.

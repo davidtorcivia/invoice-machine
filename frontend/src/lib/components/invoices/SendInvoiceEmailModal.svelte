@@ -66,6 +66,7 @@
             <input
               id="email-recipient"
               type="email"
+              multiple
               class="input"
               bind:value={emailRecipient}
               placeholder="client@example.com"

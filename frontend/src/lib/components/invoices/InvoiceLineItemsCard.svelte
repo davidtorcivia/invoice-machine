@@ -1,7 +1,8 @@
 <script>
   import Icon from '#lib/components/Icons.svelte';
-  import { createLineItem } from '#lib/invoices/lineItems.js';
-  import { formatCurrency } from '#lib/stores.js';
+  import LineItemDescriptionInput from '#lib/components/invoices/LineItemDescriptionInput.svelte';
+  import { applyPastLine, createLineItem } from '#lib/invoices/lineItems.js';
+  import { currencyDecimals, formatCurrency } from '#lib/stores.js';
 
   /** @typedef {import('#lib/invoices/lineItems.js').LineItemDraft} InvoiceItemDraft */
 
@@ -14,6 +15,7 @@
    * @property {string} [taxName]
    * @property {string} [addButtonText]
    * @property {string} [currencyCode]
+   * @property {number | string | null} [clientId] whose past lines are suggested first
    */
 
   /** @type {Props} */
@@ -23,23 +25,16 @@
     taxRate = '',
     taxName = 'Tax',
     addButtonText = 'Add Item',
-    currencyCode = 'USD'
+    currencyCode = 'USD',
+    clientId = null
   } = $props();
 
   // Rounded per line, to what the currency can express, so this live preview matches
   // the backend's decimal arithmetic (the server is authoritative on save).
   // toPrecision undoes float error: 0.335 x 3 is 1.00499..., which would round down.
-  let scale = $derived(10 ** Math.min(2, fractionDigits(currencyCode)));
+  let scale = $derived(10 ** currencyDecimals(currencyCode));
   const round = (n) => Math.round(Number(((Number(n) || 0) * scale).toPrecision(14))) / scale;
   const lineTotal = (item) => round((Number(item.unit_price) || 0) * (Number(item.quantity) || 0));
-
-  function fractionDigits(currency) {
-    try {
-      return new Intl.NumberFormat('en-US', { style: 'currency', currency }).resolvedOptions().maximumFractionDigits ?? 2;
-    } catch {
-      return 2;
-    }
-  }
 
   function addItem() {
     items = [...items, createLineItem()];
@@ -72,12 +67,12 @@
         <div class="item-fields">
           <div class="form-group item-desc">
             <label class="label" for={`item-desc-${index}`}>Description</label>
-            <input
+            <LineItemDescriptionInput
               id={`item-desc-${index}`}
-              type="text"
-              class="input"
-              placeholder="Service or product description"
               bind:value={item.description}
+              {currencyCode}
+              {clientId}
+              onpick={(line) => applyPastLine(item, line)}
             />
           </div>
 
@@ -181,7 +176,7 @@
   }
 
   .item-unit-type {
-    flex: 0 0 80px;
+    flex: 0 0 96px;
   }
 
   .item-qty {

@@ -432,6 +432,33 @@ async def convert_quote(
     return serialize_invoice(invoice, today=await business_today(session))
 
 
+class DuplicateRequest(BaseModel):
+    """Copy an invoice or quote into a new draft."""
+
+    issue_date: date | None = None
+
+
+@router.post("/{invoice_id}/duplicate", response_model=InvoiceSchema, status_code=201)
+@limiter.limit("60/hour")
+async def duplicate_invoice(
+    request: Request,
+    invoice_id: RecordId,
+    data: DuplicateRequest | None = None,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Create a draft with the same client, lines, tax, terms and notes."""
+    try:
+        invoice = await InvoiceService.duplicate_invoice(
+            session, invoice_id, issue_date=data.issue_date if data else None
+        )
+    except ValueError as e:
+        await session.rollback()
+        raise HTTPException(status_code=400, detail=str(e))
+    if invoice is None:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    return serialize_invoice(invoice, today=await business_today(session))
+
+
 class InvoiceEventSchema(BaseModel):
     """One entry of an invoice's activity history."""
 

@@ -1,12 +1,15 @@
 """Rules shared by every surface: rates, prices, currencies and the activity log."""
 
+import re
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
 from invoice_machine.database import BusinessProfile, Client, Invoice
 from invoice_machine.service.common import (
+    _ZERO_DECIMAL_CURRENCIES,
     normalize_tax_rate,
     normalize_unit_price,
     resolve_currency,
@@ -77,3 +80,10 @@ async def test_recording_an_event_does_not_make_the_pdf_stale(db_session):
     assert invoice.updated_at == before
     [event] = await list_events(db_session, invoice.id)
     assert (event["type"], event["detail"]) == ("emailed", {"recipient": "a@b.test"})
+
+
+def test_the_browser_rounds_the_same_currencies_as_the_server():
+    """The form previews totals the server will compute, so the two lists must match."""
+    stores = Path(__file__).parents[1] / "frontend" / "src" / "lib" / "stores.js"
+    listed = re.search(r"ZERO_DECIMAL_CURRENCIES = new Set\(\s*'([A-Z ]+)'", stores.read_text())
+    assert listed and set(listed[1].split()) == _ZERO_DECIMAL_CURRENCIES

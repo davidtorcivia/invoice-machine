@@ -311,6 +311,37 @@ async def convert_quote_to_invoice(
         }
 
 
+@mcp.tool(annotations=ADDITIVE)
+async def duplicate_invoice(invoice_id: int, issue_date: str | None = None) -> InvoiceOut:
+    """
+    Create a new draft from an existing invoice or quote: same client, line items, tax,
+    currency, terms and notes, with its own number and no payments.
+
+    The client reference (PO number) is not copied, because it may cover only the old
+    job; set it with update_invoice if it still applies.
+
+    Args:
+        issue_date: Date of the copy (ISO format, defaults to today in the business timezone)
+    """
+    async with get_session() as session:
+        invoice = await InvoiceService.duplicate_invoice(
+            session, invoice_id, date.fromisoformat(issue_date) if issue_date else None
+        )
+        if invoice is None:
+            raise ToolError(f"Invoice {invoice_id} not found")
+        return cast(
+            InvoiceOut,
+            serialize_invoice(
+                invoice,
+                today=await business_today(session),
+                include_items=True,
+                include_formatted_total=True,
+                json_ready=True,
+                selected_payment_methods_as_list=True,
+            ),
+        )
+
+
 @mcp.tool(annotations=DESTRUCTIVE)
 async def delete_invoice(invoice_id: int) -> bool:
     """Move invoice to trash (soft delete)."""

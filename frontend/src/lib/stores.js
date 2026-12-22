@@ -176,13 +176,26 @@ export const toast = createToastStore();
 
 // ===== Formatters =====
 
+// Same list as service/common.py, so the screen, the PDF and the server's rounding
+// agree. Intl's own list differs from it for the krona and the ariary.
+const ZERO_DECIMAL_CURRENCIES = new Set(
+  'BIF CLP DJF GNF JPY KMF KRW MGA PYG RWF UGX VND VUV XAF XOF XPF'.split(' ')
+);
+
+/** Decimals an amount is rounded to. @param {string} currency */
+export const currencyDecimals = (currency) => (ZERO_DECIMAL_CURRENCIES.has(currency) ? 0 : 2);
+
 export const formatCurrency = (amount, currency = 'USD') => {
   const num = typeof amount === 'string' ? parseFloat(amount) : Number(amount);
   const safe = Number.isFinite(num) ? num : 0;
+  // A price of 0.50 yen a word is valid, so a fraction is shown when there is one.
+  const digits = currencyDecimals(currency) === 0 && Number.isInteger(Number(safe.toFixed(2))) ? 0 : 2;
   try {
     return new Intl.NumberFormat('en-US', {
       style: 'currency',
       currency: currency || 'USD',
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
     }).format(safe);
   } catch {
     // Unknown/invalid currency code: fall back to amount + code.

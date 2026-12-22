@@ -27,6 +27,7 @@ from invoice_machine.api import (
     email_templates,
     export,
     invoices,
+    line_history,
     mcp,
     pay,
     payment_settings,
@@ -94,6 +95,7 @@ app.include_router(api_keys.router)
 app.include_router(clients.router)
 app.include_router(invoices.router)
 app.include_router(client_links.router)
+app.include_router(line_history.router)
 app.include_router(trash.router)
 app.include_router(backup.router)
 app.include_router(recurring.router)

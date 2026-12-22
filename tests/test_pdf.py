@@ -608,7 +608,10 @@ class TestRenderResourceFetching:
 
 
 def _document_html(*, items=None, business=None, **fields) -> str:
-    """Render the real template for an unsaved invoice."""
+    """Render the real template for an unsaved invoice.
+
+    ``items`` are (description, price), or (description, price, hours).
+    """
     profile = BusinessProfile(
         name="Vale Studio",
         email="hello@vale.example",
@@ -637,9 +640,13 @@ def _document_html(*, items=None, business=None, **fields) -> str:
         Invoice(**values),
         [
             InvoiceItem(
-                description=text, quantity=1, unit_type="qty", unit_price=price, total=price
+                description=text,
+                quantity=Decimal(quantity[0]) if quantity else 1,
+                unit_type="hours" if quantity else "qty",
+                unit_price=price,
+                total=price,
             )
-            for text, price in lines
+            for text, price, *quantity in lines
         ],
     )
 
@@ -775,8 +782,10 @@ class TestDocumentState:
         """The first email renders while the invoice is still a draft."""
         assert _text(_document_html(status="draft")) == _text(_document_html(status="sent"))
 
-    @pytest.mark.parametrize("rate", ["8.875", "8.25"])
-    def test_tax_rate_prints_exactly(self, rate):
+    @pytest.mark.parametrize(
+        ("rate", "printed"), [("8.875", "8.875"), ("8.25", "8.25"), ("10.00", "10")]
+    )
+    def test_tax_rate_prints_exactly_without_padding(self, rate, printed):
         text = _text(
             _document_html(
                 tax_enabled=1,
@@ -786,7 +795,33 @@ class TestDocumentState:
                 total=Decimal("2177.50"),
             )
         )
-        assert f"Subtotal $2,000.00 Sales Tax ({rate}%) $177.50 Total Due $2,177.50" in text
+        assert f"Subtotal $2,000.00 Sales Tax ({printed}%) $177.50 Total Due $2,177.50" in text
+
+    def test_quantities_are_not_headed_hours(self):
+        """One hourly line used to make the client read 3 logos as 3 hours."""
+        price = Decimal("100.00")
+        mixed = _text(
+            _document_html(items=[("Logo", price), ("Call", price, 1), ("Edit", price, "7.5")])
+        )
+        hourly = _text(_document_html(items=[("Edit", price, "7.5")]))
+
+        assert "QTY" in mixed and "HOURS" not in mixed
+        assert "Logo 1 $100.00" in mixed
+        assert "Call 1 hr $100.00" in mixed
+        assert "Edit 7.5 hrs $100.00" in mixed
+        assert "HOURS" in hourly and "7.5 $100.00" in hourly
+
+    def test_yen_amounts_have_no_decimals(self):
+        text = _text(
+            _document_html(
+                currency_code="JPY",
+                items=[("Design", Decimal("1081.00"))],
+                subtotal=Decimal("1081.00"),
+                total=Decimal("1081.00"),
+            )
+        )
+        assert "Total Due 1,081 JPY" in text
+        assert ".00" not in text
 
     def test_seller_country_and_partial_address(self):
         """The postal code used to vanish along with an empty city."""

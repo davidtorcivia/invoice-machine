@@ -27,8 +27,11 @@ const SENTENCES = {
   payment_recorded: (detail) => `Payment of ${formatCurrency(detail.amount, detail.currency_code)} recorded`,
   payment_deleted: (detail) => `Payment of ${formatCurrency(detail.amount, detail.currency_code)} deleted`,
   status_changed: (detail) => `Status changed from ${detail.from} to ${detail.to}`,
-  quote_accepted: (detail) => `Accepted${by(detail.name)}`,
+  quote_accepted: (detail) =>
+    `Accepted${by(detail.name)}${detail.total ? `, ${formatCurrency(detail.total, detail.currency_code)}` : ''}`,
   quote_declined: (detail) => `Declined${by(detail.name)}${because(detail.reason)}`,
+  quote_response_cleared: (detail) =>
+    `${detail.response === 'accepted' ? 'Acceptance' : 'Refusal'}${by(detail.name)} withdrawn: the quote was edited`,
   converted: (detail) => `Converted to invoice #${detail.invoice_number}`,
 };
 

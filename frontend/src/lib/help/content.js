@@ -32,12 +32,15 @@ export const helpSections = [
   <li>Quotes are numbered separately using the format Q-YYYYMMDD-N</li>
 </ol>
 <p>When a quote is accepted, open it and click <strong>Convert to Invoice</strong>. This creates a new invoice carrying the quote's line items, tax, and currency. The quote itself is kept exactly as the client saw it, and the two documents link to each other, so you always have a record of what was agreed. A quote can only be converted once.</p>
+<h3>Repeating Work</h3>
+<p>Click <strong>Duplicate</strong> on an invoice or quote to open a new one with the same client, line items, tax, currency, terms and notes, dated today. Nothing is saved until you click Create. The reference is left out, because a purchase order number often covers only one job.</p>
+<p>As you type a line item description, items you have billed before appear below it with their latest price in the same currency, this client's first. Choosing one fills in the price and unit unless you have already entered a price. You can always ignore the list and keep typing.</p>
 <h3>Currency</h3>
 <p>Each invoice can use its own currency. The default comes from Settings, and each client can have a preferred currency that is applied automatically.</p>
 <h3>Reference / PO Number</h3>
 <p>Use the client reference field to record a purchase order or job number with the invoice.</p>
 <h3>Hours vs Quantity</h3>
-<p>Each line item can be set to either "Qty" or "Hours" using the Type dropdown. This changes the column header in the PDF to reflect the appropriate unit.</p>
+<p>Each line item can be set to either "Qty" or "Hours" using the Type dropdown. The quantity column is headed "Hours" when every line is hourly. When an invoice mixes both, it is headed "Qty" and the hours are marked "hrs".</p>
 <h3>Payment Methods</h3>
 <p>You can configure multiple payment methods in Settings (e.g., Bank Transfer, Venmo, Zelle) and select which ones to include on each invoice:</p>
 <ol>
@@ -142,7 +145,7 @@ export const helpSections = [
 <h3>What Gets Chased</h3>
 <ul>
   <li>Only invoices that are sent or overdue and still owe something</li>
-  <li>Each point in the schedule is sent at most once per invoice</li>
+  <li>Each point in the schedule is sent at most once per due date, so moving the due date starts the schedule again</li>
   <li>Fully paid invoices are never chased; partially paid ones are chased for the balance</li>
   <li>Turning reminders on for an already-overdue invoice sends one current reminder, not the whole backlog</li>
 </ul>

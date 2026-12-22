@@ -435,11 +435,15 @@ def convert_to_base(
 
 
 def format_currency(amount: Decimal | float | str, currency_code: str = "USD") -> str:
-    """Format a money value for display."""
-    amount = Decimal(str(amount))
-    if currency_code == "USD":
-        return f"${amount:,.2f}"
-    return f"{amount:,.2f} {currency_code}"
+    """Format a money value for display: two decimals, or none for yen and the like.
+
+    A fraction of a yen is still printed. A price of 0.50 a word is valid, and showing
+    it as 1 would contradict the line total beside it.
+    """
+    amount = quantize_money(amount)
+    whole = currency_exponent(currency_code) == 0 and amount == amount.to_integral_value()
+    text = f"{amount:,.{0 if whole else 2}f}"
+    return f"${text}" if currency_code == "USD" else f"{text} {currency_code}"
 
 
 def delete_invoice_pdf_files(pdf_paths: list[str]) -> int:

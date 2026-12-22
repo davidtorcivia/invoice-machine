@@ -228,6 +228,12 @@ class TestFormatCurrency:
         assert format_currency("99.99") == "$99.99"
         assert format_currency(1000, "GBP") == "1,000.00 GBP"
 
+    def test_uses_the_decimals_the_currency_has(self):
+        assert format_currency(Decimal("1081.00"), "JPY") == "1,081 JPY"
+        assert format_currency(Decimal("10.50"), "KWD") == "10.50 KWD"
+        # A price of half a yen a word is valid; "1 JPY" would contradict its line total.
+        assert format_currency(Decimal("0.50"), "JPY") == "0.50 JPY"
+
     def test_format_negative(self):
         assert format_currency(-100) == "$-100.00"
 

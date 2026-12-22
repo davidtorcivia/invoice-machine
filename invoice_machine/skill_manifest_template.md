@@ -222,6 +222,17 @@ PUT /api/invoices/{id}
 `status`: `draft` | `sent` | `paid` | `overdue` | `cancelled`
 Note: Changing `issue_date` regenerates the invoice number.
 
+`items` is optional. When sent, it replaces the whole list: a line with an `id` is updated, a line without one is added, and any line you leave out is deleted.
+```json
+{"items": [{"id": 7, "description": "Design", "quantity": 2, "unit_price": 150}, {"description": "Hosting", "unit_price": 40}]}
+```
+
+### List what happened to an invoice or quote
+```
+GET /api/invoices/{id}/events
+```
+Newest first: created, emailed, reminded, failed emails, payments, status changes, link opened, and a quote's answer. `emailed` means the mail server accepted the message, and `link_opened` can be a mail scanner; neither proves the client read it.
+
 ### Delete invoice (soft)
 ```
 DELETE /api/invoices/{id}
@@ -253,6 +264,12 @@ POST /api/invoices/{quote_id}/convert
 ```
 All fields optional; the body can be omitted. Returns `201` with the new draft invoice. The quote is kept, and the two are linked through `converted_to_invoice_id` and `converted_from_invoice_id`. A quote converts only once: a second attempt returns `400`.
 
+### Duplicate an invoice or quote
+```
+POST /api/invoices/{id}/duplicate
+```
+Optional body: `{"issue_date": "2025-07-01"}` (default: today). Returns `201` with a new draft: same client, type, line items, tax, currency, payment terms, notes and payment instructions, with its own number and no payments. `client_reference` is not copied. Returns `400` if the client is in the trash.
+
 ---
 
 ## Line Items
@@ -277,6 +294,12 @@ PUT /api/invoices/{invoice_id}/items/{item_id}
 ```
 DELETE /api/invoices/{invoice_id}/items/{item_id}
 ```
+
+### Find past items and their latest price
+```
+GET /api/line-history?q=design&client_id=1&currency_code=USD&limit=8
+```
+All parameters are optional. Each distinct description and unit type is listed once, this client's first, at the price they were last charged. `same_client` is `false` when the price comes from another client. Only one currency is returned: the one given, else the client's, else the business default.
 
 ---
 
@@ -378,7 +401,13 @@ POST /api/invoices/{id}/send-email
   "body": "Please find your invoice attached."
 }
 ```
-All fields optional — defaults to client's email and saved templates. PDF is auto-generated if needed. Draft invoices are automatically marked as `sent` on success.
+All fields optional — defaults to client's email and saved templates. PDF is auto-generated if needed. Draft invoices are automatically marked as `sent` on success. Separate several addresses with commas.
+
+### Send a payment reminder now
+```
+POST /api/invoices/{id}/send-reminder
+```
+For a sent or overdue invoice with a balance. This emails the client. It works with automatic reminders off.
 
 ### Preview email (template expansion)
 ```
@@ -397,7 +426,7 @@ Returns the expanded subject and body without sending.
 GET /api/settings/email-templates
 ```
 Returns current templates, defaults, and available placeholders:
-`{invoice_number}`, `{quote_number}`, `{document_type}`, `{client_name}`, `{client_business_name}`, `{client_email}`, `{total}`, `{amount}`, `{subtotal}`, `{due_date}`, `{issue_date}`, `{your_name}`, `{business_name}`, `{payment_summary}`, `{document_link}`, `{payment_link}` (blank unless the client can pay there).
+`{invoice_number}`, `{quote_number}`, `{document_type}`, `{client_name}`, `{client_business_name}`, `{client_email}`, `{total}`, `{amount}`, `{subtotal}`, `{due_date}`, `{issue_date}`, `{your_name}`, `{business_name}`, `{payment_summary}`, `{document_link}`, `{payment_link}` (blank unless the client can pay there), `{amount_due}`, `{amount_paid}`, `{line_items}`.
 
 ### Update email templates
 ```
@@ -528,7 +557,7 @@ Failed emails, accepted quotes, overdue invoices, old drafts and unanswered quot
 GET /api/analytics/revenue?from_date=2025-01-01&to_date=2025-12-31&group_by=month
 ```
 `group_by`: `month` | `quarter` | `year`
-Returns totals (invoiced, paid, outstanding, draft, overdue) and breakdown by period.
+Returns totals (invoiced, paid, received, outstanding, draft, overdue) and breakdown by period. `paid` is what has been paid on the invoices issued in the period; `received` is the payments dated in it, which is the cash-basis figure.
 
 ### Client lifetime value
 ```

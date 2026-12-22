@@ -17,6 +17,9 @@ function handleKeydown(event) {
   const trap = traps.at(-1);
   if (!trap) return;
   if (event.key === 'Escape') {
+    // An open suggestion list uses the key itself; closing the dialog under it would
+    // throw away the form.
+    if (document.activeElement?.matches('[role=combobox][aria-expanded=true]')) return;
     event.stopPropagation();
     trap.onEscape?.();
     return;

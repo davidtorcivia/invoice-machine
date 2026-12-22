@@ -609,7 +609,7 @@
                     <tr>
                         <th class="col-num">#</th>
                         <th class="col-desc">Description</th>
-                        <th class="col-qty align-right">{{ 'Hours' if has_hours else 'Qty' }}</th>
+                        <th class="col-qty align-right">{{ 'Hours' if all_hours else 'Qty' }}</th>
                         <th class="col-rate align-right">Rate</th>
                         <th class="col-amount align-right">Amount</th>
                     </tr>
@@ -619,7 +619,7 @@
                     <tr>
                         <td class="col-num">{{ loop.index }}</td>
                         <td class="col-desc">{{ item.description }}</td>
-                        <td class="col-qty">{{ item.quantity | format_quantity }}</td>
+                        <td class="col-qty">{{ item.quantity | format_quantity }}{% if mixed_units and item.unit_type == 'hours' %} {{ 'hr' if item.quantity == 1 else 'hrs' }}{% endif %}</td>
                         <td class="col-rate">{{ money(item.unit_price) }}</td>
                         <td class="col-amount">{{ money(item.total) }}</td>
                     </tr>
@@ -637,7 +637,7 @@
                     <td class="totals-value">{{ money(invoice.subtotal) }}</td>
                 </tr>
                 <tr>
-                    <td class="totals-label">{{ invoice.tax_name }} ({{ invoice.tax_rate }}%)</td>
+                    <td class="totals-label">{{ invoice.tax_name }} ({{ invoice.tax_rate | format_quantity }}%)</td>
                     <td class="totals-value">{{ money(invoice.tax_amount) }}</td>
                 </tr>
                 {% endif %}

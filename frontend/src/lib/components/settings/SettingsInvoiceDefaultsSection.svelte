@@ -41,7 +41,7 @@
           {/if}
         {/each}
       </select>
-      <p class="form-hint">Default currency for new invoices.</p>
+      <p class="form-hint">For new invoices, unless the client has a preferred currency. Changing it clears your exchange rates, which are rates into this currency.</p>
     </div>
   </div>
 

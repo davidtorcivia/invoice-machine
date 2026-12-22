@@ -189,6 +189,7 @@ def document_context(
     is_payable = not is_quote and not is_cancelled and amount_due > 0
 
     payment_instructions, show_payment_section = _payment_instructions(invoice, business)
+    unit_types = {item.unit_type for item in items}
 
     return dict(
         business=business,
@@ -196,7 +197,8 @@ def document_context(
         items=items,
         logo_data_uri=logo_data_uri,
         format_money=format_currency,
-        has_hours=any(getattr(item, "unit_type", "qty") == "hours" for item in items),
+        all_hours=unit_types == {"hours"},
+        mixed_units=len(unit_types) > 1,
         is_quote=is_quote,
         is_cancelled=is_cancelled,
         is_settled=not is_quote

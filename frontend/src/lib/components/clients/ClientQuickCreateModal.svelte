@@ -50,7 +50,7 @@
         <div class="form-row">
           <div class="form-group">
             <label for="client-email" class="label">Email</label>
-            <input id="client-email" type="email" class="input" placeholder="john@example.com" bind:value={draft.email} />
+            <input id="client-email" type="email" multiple class="input" placeholder="john@example.com" bind:value={draft.email} />
           </div>
 
           <div class="form-group">
