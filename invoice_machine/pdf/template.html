@@ -693,10 +693,10 @@
             {% endif %}
         </div>
         {% endif %}
-        {% if invoice.notes or business.default_notes %}
+        {% if notes %}
         <div class="info-block">
             <div class="info-title">Notes</div>
-            <div class="info-text">{{ invoice.notes or business.default_notes }}</div>
+            <div class="info-text">{{ notes }}</div>
         </div>
         {% endif %}
     </div>

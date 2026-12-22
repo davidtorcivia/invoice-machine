@@ -748,7 +748,7 @@ table {
         <thead>
             <tr>
                 <th scope="col">Description</th>
-                <th scope="col" class="number detail">{{ 'Hours' if has_hours else 'Qty' }}</th>
+                <th scope="col" class="number detail">{{ 'Hours' if all_hours else 'Qty' }}</th>
                 <th scope="col" class="number detail">Rate</th>
                 <th scope="col" class="number">Amount</th>
             </tr>
@@ -757,7 +757,7 @@ table {
             {% for item in items %}
             <tr>
                 <td>{{ item.description }}<div class="breakdown">{{ item.quantity|format_quantity }}{{ ' hours' if item.unit_type == 'hours' }} &times; {{ money(item.unit_price) }}</div></td>
-                <td class="number detail">{{ item.quantity|format_quantity }}</td>
+                <td class="number detail">{{ item.quantity|format_quantity }}{% if mixed_units and item.unit_type == 'hours' %} {{ 'hr' if item.quantity == 1 else 'hrs' }}{% endif %}</td>
                 <td class="number detail">{{ money(item.unit_price) }}</td>
                 <td class="number line-total">{{ money(item.total) }}</td>
             </tr>
@@ -769,7 +769,7 @@ table {
         <tbody>
             {% if invoice.tax_enabled and invoice.tax_amount and invoice.tax_amount > 0 %}
             <tr><th scope="row">Subtotal</th><td>{{ money(invoice.subtotal) }}</td></tr>
-            <tr><th scope="row">{{ invoice.tax_name }} ({{ invoice.tax_rate }}%)</th><td>{{ money(invoice.tax_amount) }}</td></tr>
+            <tr><th scope="row">{{ invoice.tax_name }} ({{ invoice.tax_rate|format_quantity }}%)</th><td>{{ money(invoice.tax_amount) }}</td></tr>
             {% endif %}
             {% if is_quote or is_cancelled %}
             <tr class="headline{{ ' void' if is_cancelled }}"><th scope="row">{{ 'Quote total' if is_quote else 'Total' }}</th><td>{{ money(invoice.total) }}</td></tr>
@@ -789,10 +789,10 @@ table {
         <p>{{ payment_instructions }}</p>
     </section>
     {% endif %}
-    {% if invoice.notes or business.default_notes %}
+    {% if notes %}
     <section class="block">
         <h2>Notes</h2>
-        <p>{{ invoice.notes or business.default_notes }}</p>
+        <p>{{ notes }}</p>
     </section>
     {% endif %}
 

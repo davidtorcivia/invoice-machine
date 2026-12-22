@@ -204,6 +204,8 @@ def document_context(
         is_settled=not is_quote
         and amount_due <= 0
         and (amount_paid > 0 or invoice.status == "paid"),
+        # "" means the owner removed them from this document; only None takes the default.
+        notes=invoice.notes if invoice.notes is not None else business.default_notes,
         paid_date=_paid_date(invoice, business) if invoice.status == "paid" else None,
         payment_instructions=(
             payment_instructions if is_payable and show_payment_section else None
