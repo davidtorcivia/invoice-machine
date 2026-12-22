@@ -892,6 +892,13 @@ input[type="number"]::-webkit-outer-spin-button {
   }
 }
 
+/* Beside the sidebar four tiles are too narrow for their amounts. */
+@media (max-width: 1024px) {
+  .stat-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 /* Small screens (tablets and below, 768px) */
 @media (max-width: 768px) {
   :root {

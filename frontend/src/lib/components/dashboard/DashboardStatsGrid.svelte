@@ -5,10 +5,9 @@
   interface Props {
     /** GET /api/analytics/dashboard */
     summary?: any;
-    clientCount?: number;
   }
 
-  let { summary = {}, clientCount = 0 }: Props = $props();
+  let { summary = {} }: Props = $props();
 
   let currency = $derived(summary.currency || 'USD');
 </script>
@@ -22,12 +21,18 @@
     tone="warning"
   />
   <StatCard
-    label="Paid this month"
+    label="Overdue"
+    value={formatCurrency(summary.total_overdue, currency)}
+    extra={otherCurrencyLines(summary.by_currency, currency, (totals) => totals.overdue)}
+    icon="warning"
+    tone="danger"
+  />
+  <StatCard
+    label="Received this month"
     value={formatCurrency(summary.paid_this_month, currency)}
     extra={otherCurrencyLines(summary.by_currency, currency, (totals) => totals.paid_this_month)}
     icon="check"
     tone="success"
   />
   <StatCard label="Draft invoices" value={summary.draft_count || 0} icon="pencil" tone="info" />
-  <StatCard label="Clients" value={clientCount} icon="users" tone="primary" />
 </div>
