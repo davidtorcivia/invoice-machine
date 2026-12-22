@@ -244,29 +244,39 @@ async def store_invoice_pdf(session: AsyncSession, invoice: Invoice, *, force: b
     Every caller (REST, MCP, the email flow) must go through this so the
     freshness bookkeeping stays consistent.
 
-    ``updated_at`` is pinned to its current value via an explicit Core UPDATE.
+    ``updated_at`` is pinned to its stored value via an explicit Core UPDATE.
     The column's ``onupdate`` default would otherwise stamp it at flush time —
     always a hair *later* than the ``pdf_generated_at`` written in the same
     statement — leaving the invoice permanently "stale" and re-rendering the PDF
     on every single fetch.
     """
+    # The document also prints the profile: a client must never be sent the old
+    # bank details because only the invoice was checked. Loaded before the stamp
+    # is taken, since creating a missing profile gives it a fresh updated_at.
+    business = await BusinessProfile.get_or_create(session)
+    profile_updated_at = ensure_utc(business.updated_at)
+    rendered_at = ensure_utc(invoice.pdf_generated_at)
     if (
         not force
         and invoice.pdf_path
         and not invoice.needs_pdf_regeneration
+        and not (profile_updated_at and rendered_at and profile_updated_at > rendered_at)
         and _stored_pdf_exists(invoice.pdf_path)
     ):
         return invoice.pdf_path
 
-    pdf_path = await generate_pdf(session, invoice)
+    # Before the render, so an edit made while it runs still counts as newer.
     generated_at = utc_now()
+    pdf_path = await generate_pdf(session, invoice)
     await session.execute(
         update(Invoice)
         .where(Invoice.id == invoice.id)
         .values(
             pdf_path=pdf_path,
             pdf_generated_at=generated_at,
-            updated_at=invoice.updated_at,
+            # The column, not the loaded value: an edit committed during the
+            # render has moved it, and must leave this PDF stale.
+            updated_at=Invoice.updated_at,
         )
     )
     await session.commit()

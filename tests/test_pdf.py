@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from invoice_machine.database import BusinessProfile, Invoice, InvoiceItem
+from invoice_machine.utils import utc_now
 
 try:
     from weasyprint import HTML
@@ -463,6 +464,56 @@ class TestStoreInvoicePDF:
         assert invoice_with_items.needs_pdf_regeneration
         await store_invoice_pdf(db_session, invoice_with_items)
         await store_invoice_pdf(db_session, invoice_with_items)
+        assert len(fake_renderer.renders) == 2
+
+    @pytest.mark.asyncio
+    async def test_profile_change_invalidates_the_pdf(
+        self, db_session, invoice_with_client, business_profile, fake_renderer
+    ):
+        """New bank details must reach the next download or email, once."""
+        from invoice_machine.pdf.generator import store_invoice_pdf
+
+        await store_invoice_pdf(db_session, invoice_with_client)
+
+        business_profile.default_payment_instructions = "Wire to the new bank"
+        await db_session.commit()
+
+        await store_invoice_pdf(db_session, invoice_with_client)
+        await store_invoice_pdf(db_session, invoice_with_client)
+        assert len(fake_renderer.renders) == 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("model", [Invoice, BusinessProfile])
+    async def test_edit_during_the_render_leaves_the_pdf_stale(
+        self,
+        model,
+        db_session,
+        session_maker,
+        invoice_with_client,
+        business_profile,
+        fake_renderer,
+        monkeypatch,
+    ):
+        """The PDF shows the old values, so it must not be stamped as newer than the edit."""
+        from sqlalchemy import update
+
+        from invoice_machine.pdf import generator
+
+        fake_generate = generator.generate_pdf
+
+        async def edited_while_rendering(session, invoice):
+            async with session_maker() as other:
+                await other.execute(update(model).values(updated_at=utc_now()))
+                await other.commit()
+            return await fake_generate(session, invoice)
+
+        monkeypatch.setattr(generator, "generate_pdf", edited_while_rendering)
+        await generator.store_invoice_pdf(db_session, invoice_with_client)
+
+        monkeypatch.setattr(generator, "generate_pdf", fake_generate)
+        async with session_maker() as fresh:
+            invoice = await fresh.get(Invoice, invoice_with_client.id)
+            await generator.store_invoice_pdf(fresh, invoice)
         assert len(fake_renderer.renders) == 2
 
     def test_filenames_are_unique_across_punctuation_variants(self):
