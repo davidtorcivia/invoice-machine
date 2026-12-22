@@ -37,8 +37,8 @@
     {/if}
   </div>
 
-  {#if !client.email && !client.phone && !client.address_line1}
-    <p class="text-secondary text-sm">No contact information added.</p>
+  {#if !client.email && !client.phone && !client.address_line1 && !client.city && !client.state}
+    <p class="text-secondary">No contact information added.</p>
   {/if}
 </div>
 
@@ -87,9 +87,10 @@
     gap: var(--space-3);
     color: var(--color-text);
     text-decoration: none;
+    overflow-wrap: anywhere;
   }
 
-  .contact-item:hover {
+  a.contact-item:hover {
     color: var(--color-primary);
   }
 
@@ -116,7 +117,7 @@
   }
 
   .detail-item dt {
-    font-size: 0.8125rem;
+    font-size: var(--text-sm);
     color: var(--color-text-secondary);
   }
 
@@ -136,17 +137,17 @@
     align-items: center;
     padding: var(--space-1) var(--space-2);
     border-radius: var(--radius-sm);
-    font-size: 0.8125rem;
+    font-size: var(--text-sm);
     font-weight: 500;
   }
 
   .tax-enabled {
-    background: color-mix(in srgb, var(--color-success) 15%, transparent);
-    color: var(--color-success);
+    background: var(--color-success-light);
+    color: var(--color-success-text);
   }
 
   .tax-disabled {
-    background: color-mix(in srgb, var(--color-text-tertiary) 15%, transparent);
-    color: var(--color-text-tertiary);
+    background: var(--color-bg-sunken);
+    color: var(--color-text-secondary);
   }
 </style>

@@ -35,7 +35,7 @@
           </span>
         </div>
         <div class="figure">
-          <span class="figure-label">Paid</span>
+          <span class="figure-label">Paid on those invoices</span>
           <span class="figure-value">
             {formatCurrency(consolidated.paid, consolidated.currency)}
           </span>
@@ -59,7 +59,7 @@
           {#each uncovered as [currency, count], index}
             {currency} ({count}){index < uncovered.length - 1 ? ', ' : ''}
           {/each}.
-          Add rates under Settings to include them.
+          <a href="/settings">Add rates in Settings</a> to include them.
         </p>
       {/if}
     </div>
@@ -67,12 +67,6 @@
 {/if}
 
 <style>
-  .card-subtitle {
-    margin: var(--space-1) 0 0;
-    font-size: 0.8rem;
-    color: var(--color-text-secondary);
-  }
-
   .figures {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
@@ -86,21 +80,19 @@
   }
 
   .figure-label {
-    font-size: 0.75rem;
+    font-size: var(--text-sm);
     color: var(--color-text-secondary);
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
   }
 
   .figure-value {
-    font-size: 1.3rem;
+    font-size: 1.25rem;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
   }
 
   .coverage {
     margin: var(--space-4) 0 0;
-    font-size: 0.82rem;
+    font-size: var(--text-sm);
     line-height: 1.5;
   }
 
@@ -108,10 +100,15 @@
     color: var(--color-text-secondary);
   }
 
+  .coverage.warn a {
+    color: inherit;
+    text-decoration: underline;
+  }
+
   .coverage.warn {
     padding: var(--space-3);
-    border-radius: var(--radius-md, 6px);
-    border: 1px solid var(--color-warning, #d97706);
-    color: var(--color-text);
+    border-radius: var(--radius-md);
+    background: var(--color-warning-light);
+    color: var(--color-warning-text);
   }
 </style>
