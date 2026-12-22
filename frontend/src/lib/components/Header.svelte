@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { toggleSidebar } from '#lib/stores.js';
+  import { sidebarOpen, toggleSidebar } from '#lib/stores.js';
   import Icon from './Icons.svelte';
 
   
@@ -17,9 +17,12 @@
     class="btn btn-ghost btn-icon mobile-menu"
     onclick={toggleSidebar}
     aria-label="Toggle menu"
+    aria-controls="sidebar"
+    aria-expanded={$sidebarOpen}
   >
     <Icon name="menu" size="md" />
   </button>
+  <a class="brand" href="/dashboard"><span>Invoice</span>Machine</a>
 
   <h1 class="sr-only">{title}</h1>
   {#if subtitle}
@@ -30,23 +33,24 @@
 <style>
   .header {
     display: none;
-    padding: var(--space-3);
+    padding: var(--space-2) var(--space-3);
   }
 
   .mobile-menu {
     display: flex;
   }
 
-  .sr-only {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    padding: 0;
-    margin: -1px;
-    overflow: hidden;
-    clip: rect(0, 0, 0, 0);
-    white-space: nowrap;
-    border: 0;
+  .brand {
+    align-self: center;
+    margin-left: var(--space-1);
+    font-size: 1.125rem;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--color-text);
+  }
+
+  .brand span {
+    color: var(--color-primary);
   }
 
   @media (max-width: 768px) {
@@ -56,6 +60,7 @@
       top: 0;
       z-index: 30;
       background: var(--color-bg);
+      border-bottom: 1px solid var(--color-border);
     }
   }
 </style>

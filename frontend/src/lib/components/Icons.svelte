@@ -2,7 +2,7 @@
   /**
    * @typedef {Object} Props
    * @property {string} [name]
-   * @property {'sm' | 'md' | 'lg' | 'xl' | string} [size]
+   * @property {'xs' | 'sm' | 'md' | 'lg' | 'xl' | string} [size]
    * @property {string} [class_]
    */
 
@@ -10,6 +10,7 @@
   let { name = 'home', size = 'md', class_ = '' } = $props();
 
   const sizes = {
+    xs: '12px',
     sm: '14px',
     md: '18px',
     lg: '24px',
@@ -46,7 +47,7 @@
     arrowRight: 'M14 5l7 7m0 0l-7 7m7-7H3',
     eye: 'M15 12a3 3 0 11-6 0 3 3 0 016 0z M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z',
     archive: 'M5 8h14M5 8a2 2 0 110-4h14a2 2 0 110 4M5 8v10a2 2 0 002 2h10a2 2 0 002-2V8m-9 4h4',
-    send: 'M12 19l9 2-9-18-9 18 9-2zm0 0v-8',
+    send: 'M6 12L3.269 3.126A59.768 59.768 0 0121.485 12 59.77 59.77 0 013.27 20.876L5.999 12zm0 0h7.5',
     undo: 'M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6',
     info: 'M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z',
     image: 'M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z',

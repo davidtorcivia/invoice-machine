@@ -20,10 +20,10 @@
 
 <style>
   .sidebar-footer {
-    padding: var(--space-4) var(--space-6);
+    padding: var(--space-4);
     display: flex;
     flex-direction: column;
-    gap: var(--space-3);
+    gap: var(--space-2);
   }
 
   .logout-btn {
@@ -31,20 +31,20 @@
     align-items: center;
     gap: var(--space-2);
     width: 100%;
-    padding: var(--space-3) var(--space-3);
+    padding: var(--space-2) var(--space-3);
     background: none;
-    border: 1px solid color-mix(in srgb, var(--color-danger) 30%, var(--color-border));
+    border: 1px solid var(--color-border);
     border-radius: var(--radius-md);
-    color: color-mix(in srgb, var(--color-danger) 70%, var(--color-text-secondary));
-    font-size: 0.875rem;
+    color: var(--color-text-secondary);
+    font-size: var(--text-base);
+    font-weight: 500;
     cursor: pointer;
     transition: all var(--transition-fast);
   }
 
   .logout-btn:hover {
-    color: var(--color-danger);
-    border-color: var(--color-danger);
-    background: var(--color-danger-light);
+    color: var(--color-text);
+    background: var(--color-bg-hover);
   }
 
   @media (max-width: 768px) {

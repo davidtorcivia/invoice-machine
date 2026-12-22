@@ -91,6 +91,8 @@
       clearTimeout(searchDebounce);
       handleSearch();
     } else if (e.key === 'Escape') {
+      // Clearing the search uses up the key press; the menu around it stays open.
+      if (searchQuery) e.preventDefault();
       closeSearch();
     }
   }
@@ -167,14 +169,15 @@
     align-items: center;
     gap: var(--space-2);
     background: var(--color-bg-sunken);
-    border: 1px solid var(--color-border);
+    border: 1px solid var(--color-border-dark);
     border-radius: var(--radius-md);
     padding: var(--space-2) var(--space-3);
     transition: border-color var(--transition-fast);
   }
 
   .search-input-wrapper:focus-within {
-    border-color: var(--color-primary);
+    border-color: var(--color-border-focus);
+    box-shadow: var(--focus-ring);
   }
 
   .search-input-wrapper :global(.icon) {

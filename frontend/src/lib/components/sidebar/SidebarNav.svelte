@@ -25,12 +25,13 @@
   }
 </script>
 
-<nav class="sidebar-nav">
+<nav class="sidebar-nav" aria-label="Main">
   {#each navItems as item}
     <a
       href={item.path}
       class="nav-item"
       class:active={isActive(item.path, currentPath)}
+      aria-current={isActive(item.path, currentPath) ? 'page' : undefined}
       onclick={() => onnavigate()}
     >
       <Icon name={item.icon} size="md" />
@@ -54,8 +55,8 @@
     display: flex;
     align-items: center;
     gap: var(--space-3);
-    padding: var(--space-3) var(--space-4);
-    font-size: 0.9375rem;
+    padding: var(--space-2) var(--space-3);
+    font-size: var(--text-md);
     font-weight: 500;
     color: var(--color-text-secondary);
     text-decoration: none;
@@ -69,11 +70,15 @@
   }
 
   .nav-item.active {
-    color: var(--color-primary);
+    color: var(--color-primary-text);
     background: var(--color-primary-light);
   }
 
   @media (max-width: 768px) {
+    .nav-item {
+      padding: var(--space-3) var(--space-4);
+    }
+
     /* Move footer right below nav on mobile */
     .sidebar-nav {
       flex: none;
