@@ -337,7 +337,10 @@ export const invoicesApi = {
   convertQuote: (id, data = {}) => post(`/invoices/${id}/convert`, data),
 
   /** @param {number | string} id */
-  createPaymentLink: (id) => post(`/invoices/${id}/payment-link`),
+  createClientLink: (id) => post(`/invoices/${id}/client-link`),
+
+  /** @param {number | string} id */
+  replaceClientLink: (id) => post(`/invoices/${id}/client-link/replace`),
 };
 
 // ===== Payments =====

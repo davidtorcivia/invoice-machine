@@ -6,6 +6,7 @@ export const DEFAULT_SETTINGS_SECTIONS = {
   invoiceDefaults: false,
   taxSettings: false,
   paymentMethods: false,
+  clientLinks: false,
   smtpSettings: false,
   mcpIntegration: false,
   botApi: false,
@@ -32,7 +33,8 @@ export function createProfileForm() {
     defaultPaymentInstructions: '',
     defaultTaxEnabled: false,
     defaultTaxRate: '',
-    defaultTaxName: 'Tax'
+    defaultTaxName: 'Tax',
+    clientLinksEnabled: false
   };
 }
 
@@ -98,7 +100,8 @@ export function mapProfileToProfileForm(profile) {
     defaultTaxEnabled: profile.default_tax_enabled || false,
     // Number() drops padding: 10.00 shows as 10.
     defaultTaxRate: `${Number(profile.default_tax_rate) || ''}`,
-    defaultTaxName: profile.default_tax_name || 'Tax'
+    defaultTaxName: profile.default_tax_name || 'Tax',
+    clientLinksEnabled: profile.client_links_enabled || false
   };
 }
 
@@ -162,7 +165,8 @@ export function buildProfilePayload(form, paymentMethods, appBaseUrl) {
     default_tax_enabled: form.defaultTaxEnabled,
     // The rate cannot be null, so an emptied field means no tax.
     default_tax_rate: form.defaultTaxRate || 0,
-    default_tax_name: form.defaultTaxName || undefined
+    default_tax_name: form.defaultTaxName || undefined,
+    client_links_enabled: form.clientLinksEnabled
   };
 }
 

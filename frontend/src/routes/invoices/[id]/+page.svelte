@@ -13,10 +13,11 @@
   import InvoiceDetailHeader from '#lib/components/invoices/InvoiceDetailHeader.svelte';
   import InvoiceEmailSender from '#lib/components/invoices/InvoiceEmailSender.svelte';
   import InvoiceLineItemsSummaryCard from '#lib/components/invoices/InvoiceLineItemsSummaryCard.svelte';
-  import InvoicePayOnlineCard from '#lib/components/invoices/InvoicePayOnlineCard.svelte';
+  import InvoiceClientLinkCard from '#lib/components/invoices/InvoiceClientLinkCard.svelte';
   import InvoicePaymentsCard from '#lib/components/invoices/InvoicePaymentsCard.svelte';
   import InvoiceSidebarDetailsCard from '#lib/components/invoices/InvoiceSidebarDetailsCard.svelte';
   import InvoiceStatusBanner from '#lib/components/invoices/InvoiceStatusBanner.svelte';
+  import QuoteResponseCard from '#lib/components/invoices/QuoteResponseCard.svelte';
   import RecordPaymentModal from '#lib/components/invoices/RecordPaymentModal.svelte';
 
   let invoice = $state(/** @type {import('#lib/types.js').Invoice|null} */ (null));
@@ -244,6 +245,9 @@
           onconvert={openConvertModal}
           ondelete={openDeleteModal}
         />
+        {#if isQuote}
+          <QuoteResponseCard {invoice} />
+        {/if}
       </div>
 
       <div class="invoice-sidebar">
@@ -258,9 +262,9 @@
             onrecord={() => (showRecordPaymentModal = true)}
             ondelete={(detail) => (deletePaymentTarget = detail)}
           />
-
-          <InvoicePayOnlineCard {invoiceId} {invoice} onupdated={loadInvoice} />
         {/if}
+
+        <InvoiceClientLinkCard {invoice} {isQuote} onupdated={loadInvoice} />
 
         <div class="invoice-meta">
           <InvoiceSidebarDetailsCard {invoice} {documentLabel} {isQuote} />
