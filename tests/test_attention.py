@@ -7,16 +7,19 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import event, update
 
-from invoice_machine.database import BusinessProfile, Client, Invoice
+from invoice_machine.database import BusinessProfile, Client, Invoice, InvoiceEvent
 from invoice_machine.service.attention import needs_attention
 from invoice_machine.service.events import (
     EMAIL_FAILED,
     EMAILED,
     LINK_OPENED,
+    PAYMENT_UNRECORDED,
     REMINDER_SENT,
     record_event,
+    record_unrecorded_payment,
 )
 from invoice_machine.service.invoices import InvoiceService
+from invoice_machine.service.payments import PaymentService
 from invoice_machine.service.recurring import RecurringService
 from invoice_machine.utils import utc_now
 
@@ -174,6 +177,116 @@ async def test_retry_repeats_what_failed(db_session, make):
         (late.id, "email_failed", "send_reminder"),
         (empty.id, "email_failed", "review"),
     ]
+
+
+async def test_a_failed_reminder_goes_away_when_its_due_date_does(db_session, make):
+    """Retry would chase the client for an invoice that is no longer due."""
+    # The default first reminder goes out before the due date, so a date ahead of today
+    # does not by itself make the failure moot.
+    due = TODAY + timedelta(days=3)
+    invoice = await make(due_date=due)
+    await record_event(
+        db_session, invoice.id, EMAIL_FAILED, source="reminder", error="x", due_date=due
+    )
+    assert await listed(db_session) == [(invoice.id, "email_failed", "send_reminder")]
+
+    await InvoiceService.update_invoice(db_session, invoice.id, due_date=TODAY + timedelta(days=60))
+    assert await listed(db_session) == []
+
+    # Overdue under the new date counts for itself.
+    late = TODAY - timedelta(days=2)
+    await InvoiceService.update_invoice(db_session, invoice.id, due_date=late)
+    assert await listed(db_session) == [(invoice.id, "overdue", "send_reminder")]
+
+
+async def test_a_failed_email_without_a_due_date_is_still_listed(db_session, make):
+    invoice = await make(due_date=None)
+    await record_event(db_session, invoice.id, EMAIL_FAILED, error="x")
+    assert await listed(db_session) == [(invoice.id, "email_failed", "send_email")]
+
+
+async def _unrecorded(session, invoice, session_id="cs_1", days=0.0):
+    await record_unrecorded_payment(
+        session,
+        invoice.id,
+        amount=Decimal("80.00"),
+        currency_code="EUR",
+        session_id=session_id,
+        reason="the invoice was cancelled",
+    )
+    await session.execute(
+        update(InvoiceEvent)
+        .where(InvoiceEvent.type == PAYMENT_UNRECORDED, InvoiceEvent.invoice_id == invoice.id)
+        .values(created_at=days_ago(days))
+    )
+    await session.commit()
+
+
+async def test_an_unrecorded_payment_is_listed_first_whatever_the_invoice_became(db_session, make):
+    late = await make(due_date=TODAY - timedelta(days=9))
+    failed = await make()
+    await record_event(db_session, failed.id, EMAIL_FAILED, error="x")
+    cancelled = await make("cancelled")
+    trashed = await make(deleted_at=utc_now())
+    paid = await make("paid")
+    for days, invoice in ((3, cancelled), (2, trashed), (1, paid)):
+        await _unrecorded(db_session, invoice, days=days)
+    # The one reason that matters most, not two rows.
+    await _unrecorded(db_session, late)
+
+    result = await needs_attention(db_session)
+    assert [(item["invoice_id"], item["kind"]) for item in result["items"]] == [
+        (cancelled.id, "payment_unrecorded"),
+        (trashed.id, "payment_unrecorded"),
+        (paid.id, "payment_unrecorded"),
+        (late.id, "payment_unrecorded"),
+        (failed.id, "email_failed"),
+    ]
+    assert result["total"] == 5
+    first = result["items"][0]
+    # What the client paid, not what the invoice says.
+    assert (first["amount"], first["amount_formatted"], first["currency_code"]) == (
+        "80.00",
+        "80.00 EUR",
+        "EUR",
+    )
+    assert (first["action"], first["days"]) == ("open", 3)
+    assert first["reason"] == "Paid online 3 days ago but not recorded: the invoice was cancelled"
+    assert [item["in_trash"] for item in result["items"][:3]] == [False, True, False]
+
+
+async def test_an_unrecorded_payment_stays_until_it_is_settled(db_session, make):
+    async def kinds():
+        return [kind for _, kind, _ in await listed(db_session)]
+
+    async def pay(invoice, **kwargs):
+        await PaymentService.record_payment(
+            db_session, invoice.id, "10.00", allow_overpayment=True, **kwargs
+        )
+
+    # An earlier payment by hand is about other money.
+    by_hand = await make()
+    await pay(by_hand)
+    await _unrecorded(db_session, by_hand)
+    assert await kinds() == ["payment_unrecorded"]
+    # The client paying online again does not settle it: that is a double payment.
+    await pay(by_hand, provider="stripe", external_id="cs_other")
+    assert await kinds() == ["payment_unrecorded"]
+    await pay(by_hand)
+    assert await kinds() == []
+
+    # Stripe's event resent by hand once the invoice was restored.
+    resent = await make()
+    await _unrecorded(db_session, resent, session_id="cs_2")
+    await pay(resent, provider="stripe", external_id="cs_2")
+    assert await kinds() == []
+
+    # A refund happens in Stripe, so time has to settle that one.
+    refunded = await make("cancelled")
+    await _unrecorded(db_session, refunded, days=29)
+    assert await kinds() == ["payment_unrecorded"]
+    await _unrecorded(db_session, refunded, days=31)
+    assert await kinds() == []
 
 
 async def test_only_forgotten_drafts_are_listed(db_session, make):

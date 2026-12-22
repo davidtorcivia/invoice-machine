@@ -293,3 +293,52 @@ async def test_unrecordable_payment_is_acknowledged_not_retried(
 
     assert response.status_code == 200
     assert response.json()["reason"] == "could not record payment"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("change", "currency", "reply", "reason"),
+    [
+        ("cancelled", "usd", "could not record payment", "the invoice was cancelled"),
+        ("trashed", "usd", "invoice not found", "the invoice was in the trash"),
+        (None, "eur", "currency mismatch", "paid in EUR but the invoice is in USD"),
+    ],
+)
+async def test_money_that_cannot_be_recorded_reaches_the_owner(
+    test_client, paid_invoice_id, change, currency, reply, reason
+):
+    """The checkout was opened before the change. Stripe is told 200, so it never retries."""
+    import invoice_machine.database as db
+    from invoice_machine.service.events import list_events
+
+    if change == "cancelled":
+        await test_client.put(f"/api/invoices/{paid_invoice_id}", json={"status": "cancelled"})
+    elif change == "trashed":
+        await test_client.delete(f"/api/invoices/{paid_invoice_id}")
+
+    # Delivered twice, then again as the other event Stripe sends for one checkout.
+    for event_id, event_type in (
+        ("evt_1", "checkout.session.completed"),
+        ("evt_1", "checkout.session.completed"),
+        ("evt_2", "checkout.session.async_payment_succeeded"),
+    ):
+        event = checkout_event(
+            paid_invoice_id, event_id=event_id, event_type=event_type, currency=currency
+        )
+        response = await post_event(test_client, event)
+        assert response.status_code == 200
+        assert response.json() == {"received": True, "handled": False, "reason": reply}
+
+    async with db.async_session_maker() as session:
+        events = await list_events(session, paid_invoice_id)
+    [unrecorded] = [event for event in events if event["type"] == "payment_unrecorded"]
+    assert unrecorded["detail"] == {
+        "amount": "100.00",
+        "currency_code": currency.upper(),
+        "session_id": "cs_test_1",
+        "reason": reason,
+    }
+
+    [item] = (await test_client.get("/api/analytics/attention")).json()["items"]
+    assert (item["invoice_id"], item["kind"]) == (paid_invoice_id, "payment_unrecorded")
+    assert item["reason"] == f"Paid online today but not recorded: {reason}"

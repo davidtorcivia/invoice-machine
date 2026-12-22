@@ -24,15 +24,21 @@ async def get_needs_attention(limit: int = DEFAULT_ITEMS) -> dict:
     """
     List the invoices and quotes that need something done, most pressing first.
 
-    Covers failed emails, accepted quotes to convert, overdue invoices (with or
-    without a client email address), forgotten drafts, quotes with no answer after a
-    week, and recent refusals. A document appears once, for its most pressing reason.
+    Covers online payments that could not be recorded, failed emails, accepted quotes
+    to convert, overdue invoices (with or without a client email address), forgotten
+    drafts, quotes with no answer after a week, and recent refusals. A document appears
+    once, for its most pressing reason.
 
     Each item has a `reason` and an `action`: send_reminder (send_invoice_reminder),
     send_email or follow_up (send_invoice_email), convert (convert_quote_to_invoice),
     add_email (update_client), review or open (look at it first). `total` counts
     everything, so say so when it is more than the items returned. Never add up
     amounts in different currencies.
+
+    For the kind payment_unrecorded, `amount` is what the client paid through Stripe.
+    The owner has to refund it there or record it. The item goes away once a payment is
+    recorded on that invoice, or after 30 days. `in_trash` means the invoice must be
+    restored before it can be opened.
 
     Args:
         limit: Maximum items to return (default 50, up to 100)

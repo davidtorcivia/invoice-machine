@@ -10,11 +10,22 @@ from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import ColumnElement, Row, and_, case, func, literal, or_, select
+from sqlalchemy import (
+    ColumnElement,
+    Row,
+    String,
+    and_,
+    case,
+    func,
+    literal,
+    or_,
+    select,
+    type_coerce,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from invoice_machine.database import BusinessProfile, Client, Invoice, InvoiceEvent
+from invoice_machine.database import BusinessProfile, Client, Invoice, InvoiceEvent, Payment
 from invoice_machine.service.common import (
     amount_due_expr,
     format_currency,
@@ -26,6 +37,7 @@ from invoice_machine.service.events import (
     CREATED,
     EMAIL_FAILED,
     EMAILED,
+    PAYMENT_UNRECORDED,
     REMINDER_SENT,
     STATUS_CHANGED,
     event_detail,
@@ -36,15 +48,17 @@ from invoice_machine.utils import ensure_utc, utc_now
 DRAFT_AGE_DAYS = 3
 QUOTE_WAIT_DAYS = 7
 DECLINED_SHOWN_DAYS = 14
+UNRECORDED_SHOWN_DAYS = 30
 
 MAX_ITEMS = 100
 DEFAULT_ITEMS = 50
 
 _OPEN_STATUSES = ("draft", "sent", "overdue")
 
-# List order. The first two are few, go stale fast, and nothing else would reveal
+# List order. The first three are few, go stale fast, and nothing else would reveal
 # them, so a long overdue list must not push them past the cap.
 _KIND_ORDER = (
+    "payment_unrecorded",
     "email_failed",
     "quote_accepted",
     "overdue",
@@ -54,6 +68,35 @@ _KIND_ORDER = (
 )
 
 _Delivery = aliased(InvoiceEvent, name="delivery")
+_Unrecorded = aliased(InvoiceEvent, name="unrecorded")
+
+
+def _unrecorded_payment_ids():
+    """Per invoice, the newest event for money the app could not record and nobody settled.
+
+    It is settled once that checkout is recorded after all, or the owner records a
+    payment by hand on the invoice afterwards. A later online payment does not settle it:
+    then the client has paid twice. A refund happens in Stripe, where the app cannot see
+    it, so an event also leaves the list after UNRECORDED_SHOWN_DAYS; Activity keeps it.
+    """
+    event = aliased(InvoiceEvent, name="unsettled")
+    settled = select(Payment.id).where(
+        Payment.invoice_id == event.invoice_id,
+        or_(
+            Payment.external_id == func.json_extract(event.detail, "$.session_id"),
+            and_(Payment.provider.is_(None), Payment.created_at >= event.created_at),
+        ),
+    )
+    return (
+        select(event.invoice_id, func.max(event.id).label("event_id"))
+        .where(
+            event.type == PAYMENT_UNRECORDED,
+            event.created_at >= utc_now() - timedelta(days=UNRECORDED_SHOWN_DAYS),
+            ~settled.exists(),
+        )
+        .group_by(event.invoice_id)
+        .subquery("unsettled_payments")
+    )
 
 
 def _latest_delivery_id():
@@ -99,12 +142,22 @@ def _created_by_schedule() -> ColumnElement[bool]:
 _QUOTE_SENT_AT = func.coalesce(_Delivery.created_at, Invoice.first_sent_at, Invoice.issue_date)
 
 
+def _reminder_still_applies() -> ColumnElement[bool]:
+    """False for a failed reminder about a due date the invoice no longer has.
+
+    Retrying it would chase a client for an invoice that is not due.
+    """
+    chased = type_coerce(func.json_extract(_Delivery.detail, "$.due_date"), String)
+    return or_(chased.is_(None), chased.is_not_distinct_from(type_coerce(Invoice.due_date, String)))
+
+
 def _kind_expr(today: date, by_schedule: ColumnElement[bool]) -> ColumnElement[str | None]:
     """The reason a document needs attention, or NULL. The first match wins."""
     now = utc_now()
     is_quote = Invoice.document_type == "quote"
     unanswered = Invoice.quote_response.is_(None)
     return case(
+        (_Unrecorded.id.is_not(None), literal("payment_unrecorded")),
         (and_(is_quote, Invoice.quote_response == "accepted"), literal("quote_accepted")),
         (
             and_(
@@ -114,7 +167,10 @@ def _kind_expr(today: date, by_schedule: ColumnElement[bool]) -> ColumnElement[s
             ),
             literal("quote_declined"),
         ),
-        (and_(unanswered, _Delivery.type == EMAIL_FAILED), literal("email_failed")),
+        (
+            and_(unanswered, _Delivery.type == EMAIL_FAILED, _reminder_still_applies()),
+            literal("email_failed"),
+        ),
         (
             and_(
                 Invoice.document_type == "invoice",
@@ -149,8 +205,10 @@ def _kind_expr(today: date, by_schedule: ColumnElement[bool]) -> ColumnElement[s
 def _attention_query(today: date, limit: int):
     by_schedule = _created_by_schedule()
     kind = _kind_expr(today, by_schedule)
+    unsettled = _unrecorded_payment_ids()
     # Oldest first within a kind: for overdue invoices that is the worst first.
     since = case(
+        (kind == "payment_unrecorded", _Unrecorded.created_at),
         (kind == "overdue", Invoice.due_date),
         (kind == "draft", Invoice.created_at),
         (kind == "email_failed", _Delivery.created_at),
@@ -177,19 +235,30 @@ def _attention_query(today: date, limit: int):
             Invoice.last_reminder_sent_at,
             Invoice.quote_responded_at,
             Invoice.quote_responded_name,
+            Invoice.deleted_at,
             Client.email.label("live_email"),
             Client.deleted_at.label("client_deleted_at"),
             _Delivery,
+            _Unrecorded,
             by_schedule.label("by_schedule"),
             # Before the limit, so the caller can say how many were left out.
             func.count().over().label("matches"),
         )
         .outerjoin(Client, Client.id == Invoice.client_id)
+        .outerjoin(unsettled, unsettled.c.invoice_id == Invoice.id)
+        .outerjoin(_Unrecorded, _Unrecorded.id == unsettled.c.event_id)
         .outerjoin(_Delivery, _Delivery.id == _latest_delivery_id())
         .where(
-            Invoice.deleted_at.is_(None),
-            Invoice.status.in_(_OPEN_STATUSES),
-            Invoice.converted_to_invoice_id.is_(None),
+            # Money that arrived matters whatever became of the invoice: cancelled and
+            # trashed ones are exactly where it cannot be recorded.
+            or_(
+                unsettled.c.event_id.is_not(None),
+                and_(
+                    Invoice.deleted_at.is_(None),
+                    Invoice.status.in_(_OPEN_STATUSES),
+                    Invoice.converted_to_invoice_id.is_(None),
+                ),
+            ),
             kind.is_not(None),
         )
         .order_by(
@@ -207,6 +276,29 @@ def _ago(days: int) -> str:
     return "yesterday" if days == 1 else f"{days} days ago"
 
 
+def _describe_unrecorded(row: Row[Any], today: date, zone: ZoneInfo) -> dict[str, Any]:
+    """An online payment the app could not record; the amounts are what the client paid."""
+    detail = event_detail(row.unrecorded)
+    received = ensure_utc(row.unrecorded.created_at)
+    assert received is not None
+    on = received.astimezone(zone).date()
+    days = (today - on).days
+    amount = quantize_money(detail.get("amount") or 0)
+    currency = detail.get("currency_code") or row.currency_code or "USD"
+    return {
+        "amount": str(amount),
+        "amount_formatted": format_currency(amount, currency),
+        "currency_code": currency,
+        "kind": "payment_unrecorded",
+        "action": "open",
+        "reason": f"Paid online {_ago(days)} but not recorded: {detail.get('reason')}",
+        "date": on.isoformat(),
+        "days": max(days, 0),
+        # Its page is not found until it is restored, so a link has to go to the trash.
+        "in_trash": row.deleted_at is not None,
+    }
+
+
 def _describe(row: Row[Any], today: date, zone: ZoneInfo, recipient: str | None) -> dict[str, Any]:
     """The date the row is about, a plain sentence, and what to do next."""
 
@@ -219,6 +311,8 @@ def _describe(row: Row[Any], today: date, zone: ZoneInfo, recipient: str | None)
         return _ago((today - day).days)
 
     kind = row.kind
+    if kind == "payment_unrecorded":
+        return _describe_unrecorded(row, today, zone)
     on: date | None
 
     if kind == "email_failed":
@@ -230,7 +324,8 @@ def _describe(row: Row[Any], today: date, zone: ZoneInfo, recipient: str | None)
             reason += f": {detail['error']}"
         action = "send_reminder" if is_reminder else "send_email"
         if detail.get("retry") is False:
-            # The schedule had nothing to bill: resending would mail an empty invoice.
+            # Look before resending: the schedule had nothing to bill, or the mail server
+            # went silent after taking the message, which may have been delivered.
             action = "review"
     elif kind == "overdue":
         on = row.due_date
@@ -287,8 +382,9 @@ async def needs_attention(session: AsyncSession, limit: int = DEFAULT_ITEMS) -> 
     """Invoices and quotes to act on, most pressing first.
 
     ``total`` counts every match, so a list cut at ``limit`` never passes for complete.
-    ``amount`` is the balance on an invoice and the total on a quote, each in its own
-    currency. ``days`` counts from ``date`` in the business's timezone.
+    ``amount`` is the balance on an invoice, the total on a quote, and what the client
+    paid when the row is about a payment that was not recorded, each in its own currency.
+    ``days`` counts from ``date`` in the business's timezone.
     """
     profile = await BusinessProfile.get(session)
     today = business_now(profile).date()

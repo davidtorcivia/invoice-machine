@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import insert, literal, select
+from sqlalchemy import func, insert, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from invoice_machine.database import InvoiceEvent
+from invoice_machine.service.common import quantize_money
 from invoice_machine.utils import utc_now
 
 CREATED = "created"
@@ -23,6 +25,7 @@ EMAIL_FAILED = "email_failed"
 LINK_OPENED = "link_opened"
 PAYMENT_RECORDED = "payment_recorded"
 PAYMENT_DELETED = "payment_deleted"
+PAYMENT_UNRECORDED = "payment_unrecorded"
 STATUS_CHANGED = "status_changed"
 QUOTE_ACCEPTED = "quote_accepted"
 QUOTE_DECLINED = "quote_declined"
@@ -56,9 +59,6 @@ async def record_event(
     )
 
 
-async def record_link_opened(session: AsyncSession, invoice_id: int, since: datetime) -> None:
-    """Note that the client link was opened, unless that is already noted after ``since``.
-
 async def record_status_change(
     session: AsyncSession, invoice_id: int, previous: str, status: str
 ) -> None:
@@ -68,6 +68,9 @@ async def record_status_change(
         detail: dict[str, Any] = {"from": previous, "to": status}
         await record_event(session, invoice_id, STATUS_CHANGED, **detail)
 
+
+async def record_link_opened(session: AsyncSession, invoice_id: int, since: datetime) -> None:
+    """Note that the client link was opened, unless that is already noted after ``since``.
 
     Mail scanners and link previews open links too, so this is weak evidence that a
     person read anything. One statement, because a preview and the reader can arrive
@@ -84,6 +87,44 @@ async def record_status_change(
             select(
                 literal(invoice_id),
                 literal(LINK_OPENED),
+                literal(utc_now(), InvoiceEvent.created_at.type),
+            ).where(~noted.exists()),
+        )
+    )
+
+
+async def record_unrecorded_payment(
+    session: AsyncSession,
+    invoice_id: int,
+    *,
+    amount: Decimal,
+    currency_code: str,
+    session_id: str,
+    reason: str,
+) -> None:
+    """Note money a provider took that the ledger could not, once per checkout session.
+
+    One statement, because Stripe redelivers events and can send two at once for one
+    checkout. Otherwise the only trace of the money would be a line in the server log.
+    """
+    detail = {
+        "amount": str(quantize_money(amount)),
+        "currency_code": currency_code,
+        "session_id": session_id,
+        "reason": reason,
+    }
+    noted = select(InvoiceEvent.id).where(
+        InvoiceEvent.invoice_id == invoice_id,
+        InvoiceEvent.type == PAYMENT_UNRECORDED,
+        func.json_extract(InvoiceEvent.detail, "$.session_id") == session_id,
+    )
+    await session.execute(
+        insert(InvoiceEvent).from_select(
+            ["invoice_id", "type", "detail", "created_at"],
+            select(
+                literal(invoice_id),
+                literal(PAYMENT_UNRECORDED),
+                literal(json.dumps(detail)),
                 literal(utc_now(), InvoiceEvent.created_at.type),
             ).where(~noted.exists()),
         )

@@ -550,7 +550,9 @@ Creates an invoice from the schedule dated today, and emails it if `auto_email_e
 ```
 GET /api/analytics/attention?limit=50
 ```
-Failed emails, accepted quotes, overdue invoices, old drafts and unanswered quotes, most pressing first. Each item has a `reason` and an `action`: `send_reminder`, `send_email`, `follow_up`, `convert`, `add_email`, `review` or `open`. `total` counts everything, including items past `limit`.
+Online payments that could not be recorded, failed emails, accepted quotes, overdue invoices, old drafts and unanswered quotes, most pressing first. Each item has a `reason` and an `action`: `send_reminder`, `send_email`, `follow_up`, `convert`, `add_email`, `review` or `open`. `total` counts everything, including items past `limit`.
+
+For the kind `payment_unrecorded`, `amount` is what the client paid through Stripe. The owner has to refund it there or record it. The item goes away once a payment is recorded on that invoice, or after 30 days. `in_trash` means the invoice must be restored before it can be opened.
 
 ### Revenue summary
 ```
