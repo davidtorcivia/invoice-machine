@@ -8,6 +8,7 @@ from decimal import Decimal
 from mcp.server.mcpserver.exceptions import ToolError
 
 from invoice_machine.service import analytics as analytics_service
+from invoice_machine.service.attention import DEFAULT_ITEMS, needs_attention
 from invoice_machine.service.clients import ClientService
 from invoice_machine.service.common import format_currency, format_quantity, quantize_money
 from invoice_machine.service.invoices import InvoiceService
@@ -15,6 +16,28 @@ from invoice_machine.service.reminders import business_today
 
 from .annotations import READ_ONLY
 from .context import get_session, mcp
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def get_needs_attention(limit: int = DEFAULT_ITEMS) -> dict:
+    """
+    List the invoices and quotes that need something done, most pressing first.
+
+    Covers failed emails, accepted quotes to convert, overdue invoices (with or
+    without a client email address), forgotten drafts, quotes with no answer after a
+    week, and recent refusals. A document appears once, for its most pressing reason.
+
+    Each item has a `reason` and an `action`: send_reminder (send_invoice_reminder),
+    send_email or follow_up (send_invoice_email), convert (convert_quote_to_invoice),
+    add_email (update_client), review or open (look at it first). `total` counts
+    everything, so say so when it is more than the items returned. Never add up
+    amounts in different currencies.
+
+    Args:
+        limit: Maximum items to return (default 50, up to 100)
+    """
+    async with get_session() as session:
+        return await needs_attention(session, limit)
 
 
 @mcp.tool(annotations=READ_ONLY)

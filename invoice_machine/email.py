@@ -39,6 +39,29 @@ def _validate_smtp_target(host: str, port: int) -> None:
     refuse_disallowed_host(host, port, kind="SMTP host")
 
 
+def _delivery_error(exc: Exception) -> str:
+    """The failure in words the owner can act on.
+
+    It is shown on the invoice and the dashboard, where str() of an smtplib error reads
+    "{'a@b.com': (550, b'no such user')}".
+    """
+    reply: object = None
+    if isinstance(exc, smtplib.SMTPRecipientsRefused):
+        refusals = [refusal for refusal in exc.recipients.values() if len(refusal) > 1]
+        reply = refusals[0][1] if refusals else None
+        text = "The mail server refused the address"
+    elif isinstance(exc, smtplib.SMTPResponseException):
+        reply = exc.smtp_error
+        text = f"The mail server refused the message ({exc.smtp_code})"
+        if isinstance(exc, smtplib.SMTPAuthenticationError):
+            text = "The mail server refused the username or password"
+    else:
+        return str(exc) or type(exc).__name__
+    if isinstance(reply, bytes):
+        reply = reply.decode("utf-8", "replace")
+    return f"{text}: {' '.join(str(reply).split())}" if reply else text
+
+
 def require_password_for_new_smtp_destination(profile: BusinessProfile, updates: dict) -> None:
     """Refuse to send the stored SMTP password anywhere new without re-entering it.
 
@@ -428,7 +451,7 @@ class EmailService:
         except Exception as e:
             return {
                 "success": False,
-                "error": str(e),
+                "error": _delivery_error(e),
             }
 
     async def test_connection(self) -> dict:
@@ -467,5 +490,5 @@ class EmailService:
         except Exception as e:
             return {
                 "success": False,
-                "error": str(e),
+                "error": _delivery_error(e),
             }
