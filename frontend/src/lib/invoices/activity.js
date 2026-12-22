@@ -73,7 +73,11 @@ const SENTENCES = {
     `${detail.source === 'reminder' ? 'Reminder' : 'Email'} failed${because(detail.error)}${notRetried(detail)}`,
   link_opened: () => 'Link opened',
   payment_recorded: (detail) => `Payment of ${formatCurrency(detail.amount, detail.currency_code)} recorded`,
-  payment_deleted: (detail) => `Payment of ${formatCurrency(detail.amount, detail.currency_code)} deleted`,
+  // The payment that Mark as Paid adds shrinks when the real one arrives for part of it.
+  payment_deleted: (detail) =>
+    detail.remaining
+      ? `Payment lowered by ${formatCurrency(detail.amount, detail.currency_code)} to ${formatCurrency(detail.remaining, detail.currency_code)}`
+      : `Payment of ${formatCurrency(detail.amount, detail.currency_code)} deleted`,
   payment_unrecorded: (detail) =>
     `${detail.amount ? `Payment of ${formatCurrency(detail.amount, detail.currency_code)}` : 'A payment'} received but not recorded${because(detail.reason)}`,
   status_changed: (detail) => `Status changed from ${detail.from} to ${detail.to}`,

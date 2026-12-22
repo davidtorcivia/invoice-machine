@@ -1004,7 +1004,8 @@ const afterSave = await evaluate('location.pathname');
 drainEvents();
 check('a late save does not leave the page the user is on', afterSave === `/invoices/${otherInvoiceId}`, afterSave);
 
-// The panel is given two quotes to follow up, because neither can be made a week old here.
+// The panel is given two quotes to follow up, because neither can be made a week old here,
+// and a payment for a trashed invoice, which has no page to open.
 await goto('/invoices');
 await slowDown(`/api/invoices/${invoiceId}/email-preview`, 1500);
 await evaluate(`(() => {
@@ -1017,7 +1018,14 @@ await evaluate(`(() => {
   const refused = { recipient: 'second@example.test', refused: ['ap@example.test'] };
   window.fetch = async (url, init) => {
     if (String(url).endsWith('/analytics/attention')) {
-      return json({ total: 2, items: [waiting(${invoiceId}), waiting(${otherInvoiceId})] });
+      return json({
+        total: 3,
+        items: [
+          waiting(${invoiceId}),
+          waiting(${otherInvoiceId}),
+          { ...waiting(0), kind: 'payment_unrecorded', action: 'open', in_trash: true },
+        ],
+      });
     }
     if (String(url).endsWith('/send-email')) {
       window.sent = url + ' to ' + JSON.parse(init.body).recipient_email;
@@ -1030,6 +1038,11 @@ await evaluate(`(() => {
   };
 })()`);
 await follow('/dashboard');
+const trashed = await evaluate(`(() => {
+  const row = document.querySelector('.action[data-invoice="0"]').closest('li');
+  return [...row.querySelectorAll('a')].map((a) => a.getAttribute('href')).join(' ');
+})()`);
+check('a payment for a trashed invoice leads to the trash', trashed === '/trash /trash', trashed);
 const followUp = (id) => evaluate(`document.querySelector('.action[data-invoice="${id}"]').click()`);
 await followUp(invoiceId);
 await sleep(300);

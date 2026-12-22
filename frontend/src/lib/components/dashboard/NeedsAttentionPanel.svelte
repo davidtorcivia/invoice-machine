@@ -60,14 +60,17 @@
         convert: 'Convert to invoice',
         add_email: 'Add email',
         review: 'Review'
-      }[item.action] || 'Open'
+      }[item.action] || (item.in_trash ? 'Open trash' : 'Open')
     );
   }
+
+  /** A document in the trash has no page until it is restored. @param {AttentionItem} item */
+  const documentHref = (item) => (item.in_trash ? '/trash' : `/invoices/${item.invoice_id}`);
 
   /** Actions that only go somewhere are links. @param {AttentionItem} item */
   function actionHref(item) {
     if (item.action === 'add_email') return `/clients/${item.client_id}/edit`;
-    if (['review', 'open'].includes(item.action)) return `/invoices/${item.invoice_id}`;
+    if (['review', 'open'].includes(item.action)) return documentHref(item);
     return null;
   }
 
@@ -168,7 +171,7 @@
         {@const href = actionHref(item)}
         {@const name = item.client_name || 'No client'}
         <li class="row">
-          <a class="client" href="/invoices/{item.invoice_id}">{name}</a>
+          <a class="client" href={documentHref(item)}>{name}</a>
           <span class="amount num">{formatCurrency(item.amount, item.currency_code)}</span>
           <span class="meta"><span class="num">#{item.invoice_number}</span> &middot; {item.reason}</span>
           <span class="badge {KINDS[item.kind]?.badge || 'badge-draft'}">{KINDS[item.kind]?.label || 'To do'}</span>

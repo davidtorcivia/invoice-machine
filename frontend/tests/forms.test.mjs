@@ -72,6 +72,12 @@ test('money that arrived but was not recorded reads as a sentence', () => {
   assert.equal(isProblem(unrecorded), true);
 });
 
+test('a payment deleted in part says what is left of it', () => {
+  const deleted = (detail) => describeEvent(event('payment_deleted', { amount: '300.00', currency_code: 'USD', ...detail }));
+  assert.equal(deleted({}), 'Payment of $300.00 deleted');
+  assert.equal(deleted({ remaining: '700.00' }), 'Payment lowered by $300.00 to $700.00');
+});
+
 test('never-set notes show the defaults, removed ones do not', () => {
   assert.equal(usesDefaultNotes(null, 'Thanks'), true);
   assert.equal(usesDefaultNotes('Thanks', 'Thanks'), true);
