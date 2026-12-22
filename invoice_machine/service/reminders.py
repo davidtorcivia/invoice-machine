@@ -11,13 +11,14 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import date
+from datetime import date, datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from invoice_machine.database import BusinessProfile, Invoice
+from invoice_machine.database import BusinessProfile, Invoice, InvoiceEvent
+from invoice_machine.service.events import STATUS_CHANGED
 from invoice_machine.utils import ensure_utc, utc_now
 
 if TYPE_CHECKING:
@@ -140,9 +141,32 @@ def build_reminder_content(
     return subject, body
 
 
-def _sent_date(invoice: Invoice, profile: BusinessProfile | None) -> date:
+async def _marked_sent_at(session: AsyncSession) -> dict[int, datetime]:
+    """When each open invoice the app never emailed was marked sent by hand.
+
+    Only the move out of draft counts. Undoing a payment or moving the due date also
+    ends in "sent", and taking that date would stop an old debt from being chased.
+    """
+    rows = await session.execute(
+        select(InvoiceEvent.invoice_id, func.min(InvoiceEvent.created_at))
+        .join(Invoice, Invoice.id == InvoiceEvent.invoice_id)
+        .where(
+            Invoice.status.in_(REMINDABLE_STATUSES),
+            Invoice.first_sent_at.is_(None),
+            InvoiceEvent.type == STATUS_CHANGED,
+            func.json_extract(InvoiceEvent.detail, "$.from") == "draft",
+            func.json_extract(InvoiceEvent.detail, "$.to") == "sent",
+        )
+        .group_by(InvoiceEvent.invoice_id)
+    )
+    return {invoice_id: marked_at for invoice_id, marked_at in rows}
+
+
+def _sent_date(
+    invoice: Invoice, profile: BusinessProfile | None, marked_sent_at: datetime | None = None
+) -> date:
     """The local date the client first got the invoice, or its issue date if unknown."""
-    first_sent_at = ensure_utc(invoice.first_sent_at)
+    first_sent_at = ensure_utc(invoice.first_sent_at or marked_sent_at)
     if first_sent_at is None:
         return invoice.issue_date
     return first_sent_at.astimezone(business_zone(profile)).date()
@@ -306,17 +330,31 @@ async def send_due_reminders(session: AsyncSession, today: date | None = None) -
         .all()
     )
 
+    marked_sent_at = await _marked_sent_at(session)
+
+    def due_now(invoice: Invoice) -> list[int]:
+        if (
+            invoice.deleted_at is not None
+            or invoice.status not in REMINDABLE_STATUSES
+            or invoice.amount_due <= 0
+        ):
+            return []
+        sent_on = _sent_date(invoice, profile, marked_sent_at.get(invoice.id))
+        return due_offsets_for(invoice, offsets, today, sent_on)
+
     results: list[dict] = []
     # Set before the risky part so the error path can report which reminder failed.
     pending: dict = {}
 
     async def send_one(invoice: Invoice) -> None:
         pending.clear()
-        if invoice.due_date is None or invoice.amount_due <= 0:
+        if not due_now(invoice):
             return
-
-        due_offsets = due_offsets_for(invoice, offsets, today, _sent_date(invoice, profile))
-        if not due_offsets:
+        # The rows were read when the sweep began, which can be minutes ago. The client
+        # may have paid since, or been reminded by hand.
+        await session.refresh(invoice)
+        due_offsets = due_now(invoice)
+        if invoice.due_date is None or not due_offsets:
             return
         if not await invoice_recipient(session, invoice):
             return

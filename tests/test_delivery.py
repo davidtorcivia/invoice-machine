@@ -15,16 +15,17 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 import invoice_machine.database as db
-from invoice_machine.database import Invoice, Payment
+from invoice_machine.database import Invoice, InvoiceEvent, Payment
 from invoice_machine.service.email import send_invoice_email
 from invoice_machine.service.events import list_events
 from invoice_machine.service.invoices import InvoiceService
 from invoice_machine.service.payments import PaymentService
 from invoice_machine.service.recurring import RecurringService, retry_failed_auto_emails
 from invoice_machine.service.reminders import business_today, send_due_reminders, send_reminder_now
+from invoice_machine.utils import utc_now
 
 
 class _Session(socketserver.StreamRequestHandler):
@@ -281,6 +282,44 @@ class TestChangesDuringTheSend:
         assert not invoice.needs_pdf_regeneration
 
 
+class TestChangesDuringTheSweep:
+    """The sweep reads its list once and can take minutes to work through it."""
+
+    @pytest.mark.parametrize("change", ["paid", "cancelled", "trashed", "reminded"])
+    async def test_an_invoice_settled_meanwhile_is_not_chased(
+        self, session, make, mail, session_maker, change
+    ):
+        first, second = await make(late=8), await make(late=8)
+        actions = {
+            "paid": lambda other: PaymentService.record_payment(other, second.id, "100"),
+            "cancelled": lambda other: InvoiceService.update_invoice(
+                other, second.id, status="cancelled"
+            ),
+            "trashed": lambda other: InvoiceService.delete_invoice(other, second.id),
+            "reminded": lambda other: send_reminder_now(other, second.id),
+        }
+        _meanwhile(mail, session_maker, actions[change])
+
+        results = await send_due_reminders(session)
+
+        assert [(r["invoice_id"], r["success"]) for r in results] == [(first.id, True)]
+        assert len(mail.received) == (2 if change == "reminded" else 1)
+
+    async def test_a_new_price_reaches_the_reminder_and_its_pdf(
+        self, session, make, mail, session_maker, renders
+    ):
+        await make(late=8)
+        second = await make(late=8)
+        _meanwhile(
+            mail,
+            session_maker,
+            lambda other: InvoiceService.update_item(other, second.item_id, unit_price="70"),
+        )
+        await send_due_reminders(session)
+        assert "$70.00" in mail.received[1].body
+        assert str(renders[-1]) == "70.00"
+
+
 class TestUnansweredMessage:
     """Whether a lost connection may be retried depends on how far the message got."""
 
@@ -403,3 +442,28 @@ async def test_a_failed_reminder_records_which_due_date_it_was_about(
     assert reminder["type"] == invoice_email["type"] == "email_failed"
     assert reminder["detail"]["due_date"] == late.due_date.isoformat()
     assert "due_date" not in invoice_email["detail"]
+
+
+class TestMarkedSentByHand:
+    """An invoice handed over in person has no email to date it by."""
+
+    async def test_offsets_past_when_it_was_marked_are_skipped(self, session, make, mail):
+        await make(late=5, status="sent")
+        assert await send_due_reminders(session) == []
+        later = await business_today(session) + timedelta(days=2)
+        (result,) = await send_due_reminders(session, today=later)
+        assert result["offset"] == 7
+
+    async def test_undoing_a_payment_does_not_restart_the_clock(self, session, make, mail):
+        """That also ends in "sent", and must not stop an old debt from being chased."""
+        late = await make(late=5, status="sent")
+        await session.execute(
+            update(InvoiceEvent)
+            .where(InvoiceEvent.invoice_id == late.id)
+            .values(created_at=utc_now() - timedelta(days=30))
+        )
+        await session.commit()
+        await InvoiceService.update_invoice(session, late.id, status="paid")
+        await InvoiceService.update_invoice(session, late.id, status="sent")
+        (result,) = await send_due_reminders(session)
+        assert result["offset"] == 1

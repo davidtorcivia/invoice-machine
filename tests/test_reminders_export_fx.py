@@ -1,12 +1,14 @@
 """Tests for payment reminders, CSV export, and multi-currency consolidation."""
 
 import json
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 from decimal import Decimal
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from sqlalchemy import update
 
+from invoice_machine.database import InvoiceEvent
 from invoice_machine.service import analytics as analytics_service
 from invoice_machine.service.export import export_csv_text
 from invoice_machine.service.invoices import InvoiceService
@@ -18,6 +20,16 @@ from invoice_machine.service.reminders import (
     validate_reminder_offsets,
 )
 from invoice_machine.utils import utc_now
+
+
+async def _marked_sent_on(session, invoice):
+    """Date the hand-over with the issue date: reminders count from when it was marked sent."""
+    await session.execute(
+        update(InvoiceEvent)
+        .where(InvoiceEvent.invoice_id == invoice.id)
+        .values(created_at=datetime.combine(invoice.issue_date, time()))
+    )
+    await session.commit()
 
 
 class TestReminderSchedule:
@@ -117,7 +129,7 @@ class TestReminderSending:
         invoice.due_date = utc_now().date() - timedelta(days=days_overdue)
         invoice.issue_date = invoice.due_date - timedelta(days=30)
         invoice.client_email = "client@example.com"
-        await db_session.commit()
+        await _marked_sent_on(db_session, invoice)
         return invoice
 
     @pytest.mark.asyncio
@@ -467,7 +479,7 @@ class TestSupersededReminders:
         invoice.due_date = utc_now().date() - timedelta(days=90)
         invoice.issue_date = invoice.due_date - timedelta(days=30)
         invoice.client_email = "client@example.com"
-        await db_session.commit()
+        await _marked_sent_on(db_session, invoice)
 
         sender = AsyncMock(return_value={"success": True, "recipient": "client@example.com"})
         with patch("invoice_machine.service.email.send_invoice_email", new=sender):
