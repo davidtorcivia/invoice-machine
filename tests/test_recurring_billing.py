@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy import select, update
 
 from invoice_machine.database import Invoice, InvoiceEvent
+from invoice_machine.service.clients import ClientService
 from invoice_machine.service.events import EMAIL_FAILED, EMAILED, list_events, record_event
 from invoice_machine.service.invoices import InvoiceService
 from invoice_machine.service.recurring import RecurringService, retry_failed_auto_emails
@@ -271,6 +272,13 @@ class TestOwnerActsDuringCatchUp:
     async def test_a_pause_stops_the_remaining_periods(self, db_session, behind, mail):
         assert await behind(RecurringService.pause_schedule) == ["2026-10-01"]
         assert len(mail.sent) == 1
+
+    @pytest.mark.asyncio
+    async def test_a_trashed_client_is_not_billed_further(self, db_session, behind, client_record):
+        async def trash(session, schedule_id):
+            await ClientService.delete_client(session, client_record.id)
+
+        assert await behind(trash) == ["2026-10-01"]
 
     @pytest.mark.asyncio
     async def test_a_manual_trigger_does_not_bill_a_period_twice(self, db_session, behind):

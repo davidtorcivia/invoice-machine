@@ -689,6 +689,7 @@ class RecurringService:
 
             while (
                 schedule.is_active
+                and schedule.client.deleted_at is None
                 and schedule.next_invoice_date <= today
                 and pending["generated"] < _MAX_CATCHUP_PER_SCHEDULE
             ):
