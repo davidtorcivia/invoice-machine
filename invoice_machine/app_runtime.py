@@ -100,6 +100,25 @@ async def _scheduled_backup_job() -> None:
             logger.info("Scheduled backup completed successfully: %s", result.get("filename"))
 
 
+# A backup older than this at startup means the nightly run was missed.
+_BACKUP_MAX_AGE = timedelta(hours=24)
+
+
+async def _backup_catch_up_job() -> None:
+    """Take the nightly backup now if the machine was off when it was due."""
+    from invoice_machine.api.backup import get_backup_service
+    from invoice_machine.database import BusinessProfile, async_session_maker
+
+    async with async_session_maker() as session:
+        profile = await BusinessProfile.get(session)
+        if not profile or not profile.backup_enabled:
+            return
+        service = await get_backup_service(session)
+    newest = await asyncio.to_thread(service.newest_backup_at)
+    if newest is None or utc_now() - newest > _BACKUP_MAX_AGE:
+        await _scheduled_backup_job()
+
+
 async def _trash_cleanup_job() -> None:
     """Purge expired trash items."""
     from invoice_machine.tasks.cleanup_trash import cleanup_trash
@@ -132,6 +151,15 @@ async def _recurring_invoice_job() -> None:
                 len(results),
                 success_count,
             )
+
+
+async def _auto_email_retry_job() -> None:
+    """Resend scheduled invoices whose automatic email failed."""
+    from invoice_machine.database import async_session_maker
+    from invoice_machine.service import recurring
+
+    async with async_session_maker() as session:
+        await recurring.retry_failed_auto_emails(session)  # pyright: ignore[reportAttributeAccessIssue]
 
 
 # Process-local, so a restart sweeps once more that day; offsets already sent
@@ -213,6 +241,39 @@ def _acquire_scheduler_lock() -> IO[str] | None:
         return None
 
 
+async def _run_scheduler(app: FastAPI) -> None:
+    """Catch up on jobs missed while the app was down, then run the periodic loops.
+
+    In the background because these jobs send mail and upload backups: awaited in the
+    lifespan, one unresponsive mail server kept the port closed. The loops start only
+    afterwards, since a loop and its catch-up run overlapping would send the same
+    reminder or bill the same period twice.
+    """
+    for name, job in (
+        ("Overdue check", _overdue_check_job),
+        ("Recurring invoices", _recurring_invoice_job),
+        ("Payment reminders", _payment_reminder_job),
+        ("Backup catch-up", _backup_catch_up_job),
+    ):
+        # The app already serves requests, so a restore can start at any time.
+        await _wait_out_restore(app)
+        await run_job(app.state.jobs, name, job)
+
+    await asyncio.gather(
+        _run_hourly_task(app, "Session cleanup", _session_cleanup_job),
+        _run_daily_task(app, 0, "Scheduled backup task", _scheduled_backup_job),
+        _run_daily_task(app, 3, "Trash cleanup task", _trash_cleanup_job),
+        # Hourly, so an invoice turns overdue as the business's own day begins
+        # rather than up to a day later.
+        _run_hourly_task(app, "Overdue check task", _overdue_check_job),
+        _run_daily_task(app, 2, "Recurring invoice task", _recurring_invoice_job),
+        _run_hourly_task(app, "Auto-email retry task", _auto_email_retry_job),
+        # Hourly, because the send time is the user's local hour rather than
+        # a fixed UTC one. The job itself decides whether this hour qualifies.
+        _run_hourly_task(app, "Payment reminder task", _payment_reminder_job),
+    )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """FastAPI lifespan manager."""
@@ -230,7 +291,7 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         logger.warning("FTS rebuild failed (non-fatal): %s", exc, exc_info=True)
 
-    tasks: list[asyncio.Task] = []
+    scheduler: asyncio.Task | None = None
     scheduler_lock = _acquire_scheduler_lock()
     if scheduler_lock is None:
         logger.warning(
@@ -239,43 +300,20 @@ async def lifespan(app: FastAPI):
         )
     else:
         app.state.scheduler_active = True
-        # Catch-up jobs run once at startup so a restart doesn't skip a day, and
-        # only under the lock: a second worker would double-generate recurring
-        # invoices. Both are idempotent within one holder.
-        for name, job in (
-            ("Overdue check", _overdue_check_job),
-            ("Recurring invoices", _recurring_invoice_job),
-            ("Payment reminders", _payment_reminder_job),
-        ):
-            await run_job(app.state.jobs, name, job)
-
         logger.info("Starting background tasks...")
-        tasks = [
-            asyncio.create_task(_run_hourly_task(app, "Session cleanup", _session_cleanup_job)),
-            asyncio.create_task(
-                _run_daily_task(app, 0, "Scheduled backup task", _scheduled_backup_job)
-            ),
-            asyncio.create_task(_run_daily_task(app, 3, "Trash cleanup task", _trash_cleanup_job)),
-            asyncio.create_task(_run_daily_task(app, 1, "Overdue check task", _overdue_check_job)),
-            asyncio.create_task(
-                _run_daily_task(app, 2, "Recurring invoice task", _recurring_invoice_job)
-            ),
-            # Hourly, because the send time is the user's local hour rather than
-            # a fixed UTC one. The job itself decides whether this hour qualifies.
-            asyncio.create_task(
-                _run_hourly_task(app, "Payment reminder task", _payment_reminder_job)
-            ),
-        ]
+        # Only under the lock: a second worker would double-generate recurring
+        # invoices.
+        scheduler = asyncio.create_task(_run_scheduler(app))
     logger.info("Invoice Machine ready! Listening on port %s", settings.port)
 
     # MCP Streamable HTTP needs a running session manager for the app's lifetime.
     async with streamable_http_lifespan():
         yield
 
-    for task in tasks:
-        task.cancel()
+    if scheduler is not None:
+        scheduler.cancel()
         try:
-            await task
+            await scheduler
         except asyncio.CancelledError:
             pass
     if scheduler_lock is not None and hasattr(scheduler_lock, "close"):

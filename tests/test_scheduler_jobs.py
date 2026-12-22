@@ -169,11 +169,27 @@ def stub_lifespan(monkeypatch, tmp_path):
 
     jobs = {
         name: AsyncMock()
-        for name in ("_overdue_check_job", "_recurring_invoice_job", "_payment_reminder_job")
+        for name in (
+            "_overdue_check_job",
+            "_recurring_invoice_job",
+            "_payment_reminder_job",
+            "_backup_catch_up_job",
+        )
     }
     for name, job in jobs.items():
         monkeypatch.setattr(app_runtime, name, job)
-    return SimpleNamespace(jobs=jobs, app=MagicMock())
+    app = MagicMock()
+    app.state = SimpleNamespace(restore_in_progress=False, jobs={}, scheduler_active=False)
+    return SimpleNamespace(jobs=jobs, app=app)
+
+
+async def _until(condition):
+    """Let background tasks run until the condition holds."""
+    import asyncio
+
+    async with asyncio.timeout(5):
+        while not condition():
+            await asyncio.sleep(0)
 
 
 @pytest.mark.asyncio
@@ -181,9 +197,96 @@ async def test_startup_catch_up_jobs_run_when_the_lock_is_held(stub_lifespan, mo
     monkeypatch.setattr(app_runtime, "_acquire_scheduler_lock", lambda: object())
 
     async with app_runtime.lifespan(stub_lifespan.app):
-        pass
+        await _until(lambda: stub_lifespan.jobs["_backup_catch_up_job"].await_count)
 
     assert all(job.await_count == 1 for job in stub_lifespan.jobs.values())
+
+
+@pytest.mark.asyncio
+async def test_a_hanging_catch_up_job_does_not_keep_the_port_closed(stub_lifespan, monkeypatch):
+    """A mail server that never answers must not stop the app from starting."""
+    import asyncio
+
+    monkeypatch.setattr(app_runtime, "_acquire_scheduler_lock", lambda: object())
+    hung = asyncio.Event()
+
+    async def hang():
+        hung.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(app_runtime, "_payment_reminder_job", hang)
+
+    async with asyncio.timeout(5):
+        async with app_runtime.lifespan(stub_lifespan.app):
+            await hung.wait()
+
+
+@pytest.mark.asyncio
+async def test_hourly_jobs_include_the_overdue_check_and_the_email_retry(
+    stub_lifespan, monkeypatch
+):
+    monkeypatch.setattr(app_runtime, "_acquire_scheduler_lock", lambda: object())
+    hourly = []
+
+    async def fake_hourly(app, name, job):
+        hourly.append(name)
+
+    async def fake_daily(app, hour, name, job):
+        pass
+
+    monkeypatch.setattr(app_runtime, "_run_hourly_task", fake_hourly)
+    monkeypatch.setattr(app_runtime, "_run_daily_task", fake_daily)
+
+    async with app_runtime.lifespan(stub_lifespan.app):
+        await _until(lambda: len(hourly) == 4)
+
+    assert {"Overdue check task", "Auto-email retry task"} <= set(hourly)
+
+
+@pytest.mark.asyncio
+async def test_auto_email_retry_job_calls_the_recurring_service(scheduler_db, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    retry = AsyncMock(return_value=[])
+    monkeypatch.setattr(
+        "invoice_machine.service.recurring.retry_failed_auto_emails", retry, raising=False
+    )
+
+    await app_runtime._auto_email_retry_job()
+
+    assert retry.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("enabled", "age_hours", "expected"),
+    [(1, None, 1), (1, 25, 1), (1, 2, 0), (0, None, 0)],
+)
+async def test_backup_catch_up_runs_only_when_the_nightly_one_was_missed(
+    scheduler_db, monkeypatch, enabled, age_hours, expected
+):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from invoice_machine.database import BusinessProfile
+
+    async with scheduler_db() as session:
+        profile = await BusinessProfile.get_or_create(session)
+        profile.backup_enabled = enabled
+        await session.commit()
+
+    service = MagicMock()
+    service.newest_backup_at.return_value = (
+        None if age_hours is None else utc_now() - timedelta(hours=age_hours)
+    )
+    monkeypatch.setattr(
+        "invoice_machine.api.backup.get_backup_service", AsyncMock(return_value=service)
+    )
+    backup = AsyncMock()
+    monkeypatch.setattr(app_runtime, "_scheduled_backup_job", backup)
+
+    await app_runtime._backup_catch_up_job()
+
+    assert backup.await_count == expected
 
 
 @pytest.mark.asyncio
@@ -203,7 +306,7 @@ async def test_a_failing_catch_up_job_does_not_block_startup(stub_lifespan, monk
     stub_lifespan.jobs["_overdue_check_job"].side_effect = RuntimeError("boom")
 
     async with app_runtime.lifespan(stub_lifespan.app):
-        pass
+        await _until(lambda: stub_lifespan.jobs["_backup_catch_up_job"].await_count)
 
     assert stub_lifespan.jobs["_recurring_invoice_job"].await_count == 1
 
