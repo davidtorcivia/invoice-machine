@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from invoice_machine.config import get_settings
 from invoice_machine.service.common import line_item_total, quantize_money
@@ -622,18 +623,8 @@ def _reminders_sent(value: Any) -> list[int]:
 
 async def build_books_machine_bundle(session: AsyncSession) -> dict[str, Any]:
     """Collect every client, document, payment and schedule into one importable bundle."""
-    now = _timestamp(utc_now(), "")
-    warnings: list[str] = []
-
     profiles = await _rows(session, "SELECT * FROM business_profile ORDER BY id LIMIT 1")
-    profile_row = profiles[0] if profiles else {}
-    profile = _profile(profile_row, warnings)
-    zone = ZoneInfo(profile["timezone"])
-
     client_rows = await _rows(session, "SELECT * FROM clients ORDER BY id")
-    clients = [_client(row, now, warnings) for row in client_rows]
-    client_ids = {client["sourceId"] for client in clients}
-
     invoice_rows = await _rows(session, "SELECT * FROM invoices ORDER BY id")
     item_rows = await _rows(
         session, "SELECT * FROM invoice_items ORDER BY invoice_id, sort_order, id"
@@ -641,6 +632,39 @@ async def build_books_machine_bundle(session: AsyncSession) -> dict[str, Any]:
     payment_rows = await _rows(
         session, "SELECT * FROM payments ORDER BY invoice_id, payment_date, id"
     )
+    schedule_rows = await _rows(session, "SELECT * FROM recurring_schedules ORDER BY id")
+    # Only plain dicts from here on. A large account takes over a second to
+    # assemble, which on the event loop stalls every other request.
+    return await run_in_threadpool(
+        _assemble_bundle,
+        profiles,
+        client_rows,
+        invoice_rows,
+        item_rows,
+        payment_rows,
+        schedule_rows,
+    )
+
+
+def _assemble_bundle(
+    profiles: list[dict[str, Any]],
+    client_rows: list[dict[str, Any]],
+    invoice_rows: list[dict[str, Any]],
+    item_rows: list[dict[str, Any]],
+    payment_rows: list[dict[str, Any]],
+    schedule_rows: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Convert the raw rows into the bundle. Runs in a worker thread: no session here."""
+    now = _timestamp(utc_now(), "")
+    warnings: list[str] = []
+
+    profile_row = profiles[0] if profiles else {}
+    profile = _profile(profile_row, warnings)
+    zone = ZoneInfo(profile["timezone"])
+
+    clients = [_client(row, now, warnings) for row in client_rows]
+    client_ids = {client["sourceId"] for client in clients}
+
     items_by_invoice: dict[Any, list[dict[str, Any]]] = {}
     for item in item_rows:
         items_by_invoice.setdefault(item["invoice_id"], []).append(item)
@@ -822,7 +846,7 @@ async def build_books_machine_bundle(session: AsyncSession) -> dict[str, Any]:
         invoices.append(invoice)
 
     schedules = []
-    for row in await _rows(session, "SELECT * FROM recurring_schedules ORDER BY id"):
+    for row in schedule_rows:
         name = _trimmed(row.get("name")) or f"Recurring schedule {row['id']}"
         what = f"Recurring schedule {name[:60]!r}"
         client_source = str(row.get("client_id"))
