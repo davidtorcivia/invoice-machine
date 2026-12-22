@@ -6,6 +6,7 @@
   import { goto } from '$app/navigation';
   import { invoicesApi, profileApi } from '#lib/api.js';
   import { createLineItem, focusLineItem, lineItemDraft, readLineItems } from '#lib/invoices/lineItems.js';
+  import { notesToSave, usesDefaultNotes } from '#lib/invoices/notes.js';
   import { parseJsonArray, stringifyJsonArray } from '#lib/json.js';
   import { addDays, toast } from '#lib/stores.js';
   import { createUnsavedGuard } from '#lib/unsavedGuard.js';
@@ -47,7 +48,6 @@
   let items = $state([]);
 
   let useDefaultNotes = $state(false);
-  let originalNotes = $state('');
   let defaultNotesInitialized = $state(false);
 
   let taxEnabled = $state(false);
@@ -134,7 +134,6 @@
       taxRate = `${Number(data.tax_rate) || ''}`;
       taxName = data.tax_name || 'Tax';
 
-      originalNotes = data.notes || '';
       dueDateBasis = `${issueDate}|${paymentTermsDays}`;
     } catch (error) {
       toast.error(error.message || 'Failed to load invoice');
@@ -148,7 +147,7 @@
   let effectiveNotes = $derived(useDefaultNotes && defaultNotesText ? defaultNotesText : notes);
   run(() => {
     if (!defaultNotesInitialized && profile && invoice) {
-      useDefaultNotes = !!(profile.default_notes && originalNotes === profile.default_notes);
+      useDefaultNotes = usesDefaultNotes(invoice.notes, profile.default_notes);
       defaultNotesInitialized = true;
     }
   });
@@ -169,7 +168,7 @@
         due_date: dueDate || undefined,
         // An emptied number input binds null; 0 is a real value (due on receipt).
         payment_terms_days: paymentTermsDays == null ? undefined : Number(paymentTermsDays),
-        notes: effectiveNotes,
+        notes: notesToSave(effectiveNotes, invoice?.notes, defaultNotesText),
         // Sent only when changed: the server may have moved it since the form was loaded.
         status: status !== invoice?.status ? status : undefined,
         document_type: documentType,
