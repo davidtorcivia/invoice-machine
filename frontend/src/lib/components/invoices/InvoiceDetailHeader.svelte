@@ -37,7 +37,7 @@
       Download PDF
     </button>
     <button class="btn btn-secondary" onclick={() => onsendemail?.()}>
-      <Icon name="send" size="sm" />
+      <Icon name="mail" size="sm" />
       Send Email
     </button>
   </div>
