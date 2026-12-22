@@ -119,11 +119,12 @@ async def test_draft_invoice_prompt_withholds_sending(mcp_db):
 
 
 @pytest.mark.asyncio
-async def test_chase_overdue_prompt_points_at_the_resource(mcp_db):
-    """The prompt should send the model to the cheap resource, not a tool sweep."""
+async def test_chase_overdue_prompt_points_at_one_list(mcp_db):
+    """The prompt should send the model to the ready-made lists, not a tool sweep."""
     async with Client(_server()) as client:
         result = await client.get_prompt("chase_overdue", {})
 
     text = " ".join(m.content.text for m in result.messages if getattr(m.content, "text", None))
+    assert "get_needs_attention" in text
     assert "invoices://outstanding" in text
     assert "do not send" in text.lower()

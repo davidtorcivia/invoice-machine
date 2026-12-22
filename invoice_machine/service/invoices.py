@@ -206,6 +206,7 @@ async def _insert_with_unique_number(
     commit: bool,
     invoice_number_override: str | None,
     converted_from_invoice_id: int | None,
+    schedule_id: int | None,
 ) -> Invoice:
     """Allocate an invoice number and persist the invoice, retrying on a number collision."""
     override = invoice_number_override is not None
@@ -228,7 +229,7 @@ async def _insert_with_unique_number(
 
         session.add(invoice)
         try:
-            await _flush_invoice_with_items(session, invoice, normalized_items, commit)
+            await _flush_invoice_with_items(session, invoice, normalized_items, commit, schedule_id)
         except IntegrityError as exc:
             await session.rollback()
             last_error = exc
@@ -428,14 +429,18 @@ async def _transition(session: AsyncSession, invoice: Invoice, status: str) -> N
 
 
 async def _flush_invoice_with_items(
-    session: AsyncSession, invoice: Invoice, normalized_items: list[dict], commit: bool
+    session: AsyncSession,
+    invoice: Invoice,
+    normalized_items: list[dict],
+    commit: bool,
+    schedule_id: int | None,
 ) -> None:
     await session.flush()
     if normalized_items:
         session.add_all(InvoiceItem(invoice_id=invoice.id, **item) for item in normalized_items)
         await session.flush()
     await recalculate_invoice_totals(session, invoice)
-    await record_event(session, invoice.id, CREATED)
+    await record_event(session, invoice.id, CREATED, schedule_id=schedule_id)
     if commit:
         await session.commit()
     else:
@@ -696,6 +701,7 @@ class InvoiceService:
         exchange_rate: Decimal | None = None,
         converted_from_invoice_id: int | None = None,
         *,
+        schedule_id: int | None = None,
         from_stored: bool = False,
         commit: bool = True,
     ) -> Invoice:
@@ -706,6 +712,8 @@ class InvoiceService:
         ``from_stored`` marks prices and currency copied from a saved schedule or
         quote. They may predate today's input rules, so they are rounded or kept
         rather than refused: one old price must not stop the nightly run.
+
+        ``schedule_id`` is only logged, so a draft nobody typed can be pointed out.
         """
         business = await BusinessProfile.get_or_create(session)
 
@@ -760,6 +768,7 @@ class InvoiceService:
             commit=commit,
             invoice_number_override=invoice_number_override,
             converted_from_invoice_id=converted_from_invoice_id,
+            schedule_id=schedule_id,
         )
 
     @staticmethod

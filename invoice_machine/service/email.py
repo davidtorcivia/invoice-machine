@@ -42,11 +42,15 @@ async def invoice_recipient(
     """
     if explicit and explicit.strip():
         return explicit.strip()
+    live = None
     if invoice.client_id is not None:
         live = await session.scalar(select(Client.email).where(Client.id == invoice.client_id))
-        if live and live.strip():
-            return live.strip()
-    return (invoice.client_email or "").strip() or None
+    return default_recipient(live, invoice.client_email)
+
+
+def default_recipient(live_email: str | None, copied_email: str | None) -> str | None:
+    """The client's current address, else the one copied onto the invoice."""
+    return (live_email or "").strip() or (copied_email or "").strip() or None
 
 
 async def send_invoice_email(

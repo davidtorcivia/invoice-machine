@@ -517,6 +517,12 @@ Creates an invoice from the schedule dated today, and emails it if `auto_email_e
 
 ## Analytics
 
+### What needs attention
+```
+GET /api/analytics/attention?limit=50
+```
+Failed emails, accepted quotes, overdue invoices, old drafts and unanswered quotes, most pressing first. Each item has a `reason` and an `action`: `send_reminder`, `send_email`, `follow_up`, `convert`, `add_email`, `review` or `open`. `total` counts everything, including items past `limit`.
+
 ### Revenue summary
 ```
 GET /api/analytics/revenue?from_date=2025-01-01&to_date=2025-12-31&group_by=month

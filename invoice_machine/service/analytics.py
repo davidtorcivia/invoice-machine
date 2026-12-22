@@ -94,8 +94,13 @@ async def _received_by_currency(
     return {currency: quantize_money(amount) for currency, amount in rows}
 
 
-def _dashboard_money_query(base_filter: ColumnElement[bool]):
-    """Outstanding balance, one row per currency."""
+def _is_overdue_expr(today: date) -> ColumnElement[bool]:
+    """SQL twin of common.is_overdue."""
+    return or_(Invoice.status == "overdue", past_due_expr(today))
+
+
+def _dashboard_money_query(base_filter: ColumnElement[bool], today: date):
+    """Outstanding balance and the overdue part of it, one row per currency."""
     return (
         select(
             Invoice.currency_code.label("currency"),
@@ -108,6 +113,9 @@ def _dashboard_money_query(base_filter: ColumnElement[bool]):
                 ),
                 0,
             ).label("outstanding"),
+            func.coalesce(
+                func.sum(case((_is_overdue_expr(today), amount_due_expr()), else_=0)), 0
+            ).label("overdue"),
             func.count(Invoice.id).label("invoice_count"),
         )
         .where(base_filter)
@@ -116,19 +124,20 @@ def _dashboard_money_query(base_filter: ColumnElement[bool]):
 
 
 async def dashboard_summary(session: AsyncSession) -> dict:
-    """Dashboard totals (outstanding, paid-this-month) grouped by currency.
+    """Dashboard totals (outstanding, overdue, paid-this-month) grouped by currency.
 
     Paid this month is the payments dated in the business's current month, so a
     part payment counts when it arrives rather than when the invoice is settled.
     """
-    received = await _received_by_currency(session, *_month_bounds(await business_today(session)))
+    today = await business_today(session)
+    received = await _received_by_currency(session, *_month_bounds(today))
 
     base_filter = and_(
         Invoice.document_type == "invoice",
         Invoice.deleted_at.is_(None),
     )
 
-    money_rows = (await session.execute(_dashboard_money_query(base_filter))).all()
+    money_rows = (await session.execute(_dashboard_money_query(base_filter, today))).all()
 
     counts = (
         await session.execute(
@@ -143,6 +152,7 @@ async def dashboard_summary(session: AsyncSession) -> dict:
     per_currency = {
         (row.currency or default_cur): {
             "outstanding": quantize_money(row.outstanding),
+            "overdue": quantize_money(row.overdue),
             "paid_this_month": received.get(row.currency or default_cur, Decimal("0.00")),
             "invoice_count": row.invoice_count or 0,
         }
@@ -152,17 +162,25 @@ async def dashboard_summary(session: AsyncSession) -> dict:
     for currency, amount in received.items():
         per_currency.setdefault(
             currency,
-            {"outstanding": Decimal("0.00"), "paid_this_month": amount, "invoice_count": 0},
+            {
+                "outstanding": Decimal("0.00"),
+                "overdue": Decimal("0.00"),
+                "paid_this_month": amount,
+                "invoice_count": 0,
+            },
         )
     primary = pick_primary_currency(per_currency, default_cur)
+    zero = Decimal("0.00")
     prim = per_currency.get(
-        primary, {"outstanding": Decimal("0.00"), "paid_this_month": Decimal("0.00")}
+        primary, {"outstanding": zero, "overdue": zero, "paid_this_month": zero}
     )
 
     return {
         "currency": primary,
         "total_outstanding": str(prim["outstanding"]),
         "total_outstanding_formatted": format_currency(prim["outstanding"], primary),
+        "total_overdue": str(prim["overdue"]),
+        "total_overdue_formatted": format_currency(prim["overdue"], primary),
         "paid_this_month": str(prim["paid_this_month"]),
         "paid_this_month_formatted": format_currency(prim["paid_this_month"], primary),
         "draft_count": counts.draft_count or 0,
@@ -171,6 +189,8 @@ async def dashboard_summary(session: AsyncSession) -> dict:
             cur: {
                 "outstanding": str(vals["outstanding"]),
                 "outstanding_formatted": format_currency(vals["outstanding"], cur),
+                "overdue": str(vals["overdue"]),
+                "overdue_formatted": format_currency(vals["overdue"], cur),
                 "paid_this_month": str(vals["paid_this_month"]),
                 "paid_this_month_formatted": format_currency(vals["paid_this_month"], cur),
             }
@@ -228,7 +248,6 @@ async def _period_currency_rows(session: AsyncSession, period_filter) -> Sequenc
 async def _outstanding_currency_rows(
     session: AsyncSession, global_filter, today: date
 ) -> Sequence[Row[Any]]:
-    is_effectively_overdue = or_(Invoice.status == "overdue", past_due_expr(today))
     return (
         await session.execute(
             select(
@@ -243,7 +262,7 @@ async def _outstanding_currency_rows(
                     0,
                 ).label("total_outstanding"),
                 func.coalesce(
-                    func.sum(case((is_effectively_overdue, amount_due_expr()), else_=0)),
+                    func.sum(case((_is_overdue_expr(today), amount_due_expr()), else_=0)),
                     0,
                 ).label("total_overdue"),
             )

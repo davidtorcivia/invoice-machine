@@ -147,6 +147,8 @@ export const helpSections = [
   <li>Turning reminders on for an already-overdue invoice sends one current reminder, not the whole backlog</li>
 </ul>
 <p>Reminder emails have their own subject and body templates, which additionally accept <code>{amount_due}</code>, <code>{due_status}</code>, and <code>{days_overdue}</code>. Use <strong>Send due reminders now</strong> to run the sweep immediately and see what goes out.</p>
+<h3>Reminding Someone Yourself</h3>
+<p>Use <strong>Send reminder</strong> on an unpaid invoice that is due or overdue, or next to it under <strong>Needs attention</strong> on the dashboard. You confirm the recipient before it goes.</p>
 <p class="note"><strong>Note:</strong> SMTP has to be configured first, since there is otherwise no way to send them.</p>`
   },
   {
@@ -248,7 +250,8 @@ export const helpSections = [
 <h3>Email Templates</h3>
 <p>Click <strong>Configure Email Templates</strong> in the SMTP section to customize the default subject and body used for invoice emails, with placeholders for details like the invoice number and client name.</p>
 <h3>Sending Invoices</h3>
-<p>On any invoice, click <strong>Send Email</strong> to deliver the PDF to the client. Works with any SMTP provider (Gmail, SendGrid, Mailgun, etc.).</p>`
+<p>On any invoice, click <strong>Send Email</strong> to deliver the PDF to the client. Works with any SMTP provider (Gmail, SendGrid, Mailgun, etc.).</p>
+<p>The <strong>Activity</strong> card on the invoice lists every email with its recipient and time. <em>Emailed</em> means your mail server accepted the message, not that the client received or read it.</p>`
   },
   {
     key: 'search',

@@ -40,14 +40,16 @@ def chase_overdue() -> str:
     """Triage the overdue list and propose what to send."""
     return (
         "Help me chase what I am owed.\n\n"
-        "1. Read the invoices://outstanding resource, or list invoices with "
-        "status overdue.\n"
-        "2. Group them by client and tell me: who owes what, how many days "
-        "overdue each invoice is, and the total outstanding per currency.\n"
-        "3. For anything more than a week overdue, preview the chase email "
-        "with preview_invoice_email and show it to me.\n\n"
-        "Do not send anything. Show me the list and the drafts, and I will "
-        "tell you which to send."
+        "1. Call get_needs_attention for the overdue invoices, when each was last "
+        "reminded, emails that failed, and clients with no email address. Read "
+        "invoices://outstanding too for what is owed but not late yet.\n"
+        "2. Group what is overdue by client and tell me: who owes what, how many "
+        "days late each invoice is, when I last chased it, and the total overdue "
+        "per currency.\n"
+        "3. Say which ones you would remind now, leaving out any reminded in the "
+        "last few days, and which need an email address or a retry first.\n\n"
+        "Do not send anything. Show me the list, and I will tell you which "
+        "reminders to send."
     )
 
 

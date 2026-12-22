@@ -1,9 +1,10 @@
 <script>
-  import { emailApi } from '#lib/api.js';
+  import { emailApi, invoicesApi } from '#lib/api.js';
   import { toast } from '#lib/stores.js';
   import SendInvoiceEmailModal from './SendInvoiceEmailModal.svelte';
 
-  let { invoiceId, documentLabel, onsent = () => {} } = $props();
+  /** `onattempt` also runs after a failed send: that is logged on the invoice too. */
+  let { invoiceId, documentLabel, onattempt = () => {} } = $props();
 
   let show = $state(false);
   let emailLoading = $state(false);
@@ -11,15 +12,22 @@
   let emailRecipient = $state('');
   let emailSubject = $state('');
   let emailBody = $state('');
+  let lastSent = $state(/** @type {import('#lib/types.js').InvoiceEvent | null} */ (null));
 
   // Called by the page through bind:this.
   export async function open() {
     show = true;
     emailLoading = true;
     emailRecipient = '';
+    lastSent = null;
 
     try {
-      const preview = await emailApi.previewEmail(invoiceId, {});
+      const [preview, events] = await Promise.all([
+        emailApi.previewEmail(invoiceId, {}),
+        // Only warns about sending twice, so it must not stop the first send.
+        invoicesApi.events(invoiceId).catch(() => [])
+      ]);
+      lastSent = events.find((event) => event.type === 'emailed') || null;
       // The address the server itself would use, which may be newer than the invoice's copy.
       emailRecipient = preview.recipient_email || '';
       emailSubject = preview.subject;
@@ -54,9 +62,10 @@
       });
       toast.success('Email sent successfully');
       cancel();
-      await onsent();
+      await onattempt();
     } catch (error) {
       toast.error(error.message || 'Failed to send email');
+      await onattempt();
     } finally {
       emailSending = false;
     }
@@ -68,6 +77,7 @@
   {documentLabel}
   {emailLoading}
   {emailSending}
+  {lastSent}
   bind:emailRecipient
   bind:emailSubject
   bind:emailBody

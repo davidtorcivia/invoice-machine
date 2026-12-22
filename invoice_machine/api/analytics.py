@@ -15,6 +15,7 @@ from invoice_machine.api.schemas import RecordId
 from invoice_machine.database import get_session
 from invoice_machine.rate_limit import limiter
 from invoice_machine.service import analytics as analytics_service
+from invoice_machine.service.attention import DEFAULT_ITEMS, MAX_ITEMS, needs_attention
 
 router = APIRouter(prefix="/api/analytics", tags=["analytics"])
 
@@ -29,6 +30,20 @@ async def get_dashboard_summary(
 ) -> dict:
     """Get dashboard summary totals for invoice documents."""
     return await analytics_service.dashboard_summary(session)
+
+
+@router.get("/attention")
+@limiter.limit("60/minute")
+async def get_needs_attention(
+    request: Request,
+    limit: int = Query(DEFAULT_ITEMS, ge=1, le=MAX_ITEMS, description="Max rows to return"),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Invoices and quotes to act on, most pressing first, with the next step for each.
+
+    ``total`` counts every match, including those past ``limit``.
+    """
+    return await needs_attention(session, limit)
 
 
 @router.get("/revenue")

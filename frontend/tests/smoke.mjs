@@ -680,6 +680,48 @@ check(
   String(modal),
 );
 
+// ------------------------------------------------- needs attention and activity
+
+await goto('/dashboard');
+check(
+  'an account with nothing to do says so',
+  await evaluate(`document.body.innerText.includes('Nothing needs attention')`),
+);
+
+// SMTP is off for this, so the reminder fails at once instead of waiting for a mail server.
+const attention = await evaluate(`(async () => {
+  const csrf = document.cookie.match(/csrf_token=([^;]+)/)[1];
+  const call = (method, path, body) => fetch(path, {
+    method,
+    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': decodeURIComponent(csrf) },
+    body: JSON.stringify(body),
+  }).then((r) => r.json());
+  await call('PUT', '/api/settings/smtp', { smtp_enabled: false });
+  const late = await call('POST', '/api/invoices', {
+    client_id: ${clientId}, issue_date: '2025-01-05', payment_terms_days: 10,
+    items: [{ description: 'Late work', quantity: 1, unit_price: 75 }],
+  });
+  await call('PUT', '/api/invoices/' + late.id, { status: 'sent' });
+  return late.id;
+})()`);
+await goto('/dashboard');
+await evaluate(`document.querySelector('button.action').focus()`);
+await press('Enter', 'Enter', 13);
+const reminder = await evaluate(`document.querySelector('#confirm-modal-message')?.innerText`);
+check('a reminder names its recipient before it goes', /smoke@example\.test/.test(reminder), String(reminder));
+await press('Enter', 'Enter', 13);
+await sleep(1500);
+drainEvents();
+const afterFailure = await evaluate(
+  `document.querySelector('.action').textContent.trim() + ' ' + document.activeElement.dataset.invoice`,
+);
+check('a failed reminder becomes a retry and keeps the focus', afterFailure === `Retry ${attention}`, String(afterFailure));
+await goto(`/invoices/${attention}`);
+check(
+  'the failure is in the invoice activity',
+  await evaluate(`document.querySelector('#activity-list').innerText.includes('Reminder failed: SMTP is not enabled')`),
+);
+
 // ------------------------------------------------------- lists and navigation
 
 /** Real key events: a synthetic one does not activate the focused control. */

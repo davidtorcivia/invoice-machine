@@ -584,6 +584,7 @@ class RecurringService:
             tax_name=schedule.tax_name,
             show_payment_instructions=bool(schedule.show_payment_instructions),
             selected_payment_methods=schedule.selected_payment_methods,
+            schedule_id=schedule.id,
             from_stored=True,
             commit=False,
         )
