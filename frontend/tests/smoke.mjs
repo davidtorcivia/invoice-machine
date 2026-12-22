@@ -1133,6 +1133,15 @@ check(
   'the edit form shows the default notes an invoice without its own prints',
   await evaluate(`document.querySelector('.default-notes-content')?.innerText.includes('Thank you.')`),
 );
+// Settings may arrive after the form. They replaced what had been typed by then.
+await goto('/invoices');
+await slowDown('/api/profile', 1500);
+await follow(`/invoices/${invoiceId}/edit`, 800);
+await evaluate(`(${setField})('textarea[aria-label=Notes]', 'Typed early')`);
+await sleep(1800);
+const typedNotes = await evaluate(`document.querySelector('textarea[aria-label=Notes]')?.value`);
+drainEvents();
+check('late default notes do not replace typed ones', typedNotes === 'Typed early', String(typedNotes));
 
 // Phones: one long word must not make the page scroll sideways.
 await send(

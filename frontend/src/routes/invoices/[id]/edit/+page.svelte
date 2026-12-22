@@ -145,7 +145,9 @@
   let effectiveNotes = $derived(useDefaultNotes && defaultNotesText ? defaultNotesText : notes);
   run(() => {
     if (!defaultNotesInitialized && profile && invoice) {
-      useDefaultNotes = usesDefaultNotes(invoice.notes, profile.default_notes);
+      // Settings can arrive after the form, and must not replace notes typed meanwhile.
+      const untouched = notes === (invoice.notes || '');
+      useDefaultNotes = untouched && usesDefaultNotes(invoice.notes, profile.default_notes);
       defaultNotesInitialized = true;
     }
   });
