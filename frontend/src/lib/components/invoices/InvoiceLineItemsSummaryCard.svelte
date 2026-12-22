@@ -2,6 +2,15 @@
   import { formatCurrency } from '#lib/stores.js';
 
   let { invoice = {}, items = [] } = $props();
+
+  // As on the PDF: "Hours" only when every line is, and a unit beside the hours when
+  // the document mixes both.
+  let allHours = $derived(items.every((item) => item.unit_type === 'hours'));
+  let mixedUnits = $derived(!allHours && items.some((item) => item.unit_type === 'hours'));
+  const quantity = (item) =>
+    mixedUnits && item.unit_type === 'hours'
+      ? `${item.quantity} ${Number(item.quantity) === 1 ? 'hr' : 'hrs'}`
+      : item.quantity;
 </script>
 
 <div class="card">
@@ -16,7 +25,7 @@
           <tr>
             <th class="col-desc">Description</th>
             <th class="col-price text-right">Price</th>
-            <th class="col-qty text-center">Qty</th>
+            <th class="col-qty text-center">{allHours ? 'Hours' : 'Qty'}</th>
             <th class="col-total text-right">Total</th>
           </tr>
         </thead>
@@ -25,10 +34,10 @@
             <tr>
               <td class="col-desc">
                 {item.description}
-                <span class="item-breakdown">{item.quantity} &times; {formatCurrency(item.unit_price, invoice.currency_code)}</span>
+                <span class="item-breakdown">{quantity(item)} &times; {formatCurrency(item.unit_price, invoice.currency_code)}</span>
               </td>
               <td class="col-price text-right text-secondary">{formatCurrency(item.unit_price, invoice.currency_code)}</td>
-              <td class="col-qty text-center text-secondary">{item.quantity}</td>
+              <td class="col-qty text-center text-secondary nowrap">{quantity(item)}</td>
               <td class="col-total text-right font-medium">{formatCurrency(item.total, invoice.currency_code)}</td>
             </tr>
           {/each}
@@ -43,7 +52,7 @@
       </div>
       {#if invoice.tax_enabled && parseFloat(invoice.tax_amount) > 0}
         <div class="total-row tax-row">
-          <span class="total-label">{invoice.tax_name || 'Tax'} ({invoice.tax_rate}%)</span>
+          <span class="total-label">{invoice.tax_name || 'Tax'} ({Number(invoice.tax_rate)}%)</span>
           <span class="total-value">{formatCurrency(invoice.tax_amount, invoice.currency_code)}</span>
         </div>
       {/if}
