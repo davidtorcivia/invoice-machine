@@ -5,25 +5,50 @@
   import SidebarNav from './sidebar/SidebarNav.svelte';
   import SidebarFooter from './sidebar/SidebarFooter.svelte';
 
-  function closeSidebarOnMobile() {
-    if (window.innerWidth < 768) {
-      sidebarOpen.set(false);
-    }
+  /** @type {HTMLElement | undefined} */
+  let sidebar;
+  /** @type {HTMLElement | null} */
+  let opener = null;
+
+  // The width at which the CSS below turns the sidebar into a full-screen menu.
+  function isMobile() {
+    return window.matchMedia('(max-width: 768px)').matches;
   }
+
+  function closeSidebarOnMobile() {
+    if (isMobile()) sidebarOpen.set(false);
+  }
+
+  function handleKeydown(event) {
+    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    if (!$sidebarOpen || !isMobile() || document.querySelector('[role="dialog"]')) return;
+    sidebarOpen.set(false);
+  }
+
+  // The menu covers the page, so focus follows it in and back out.
+  $effect(() => {
+    if (!isMobile()) return;
+    if ($sidebarOpen) {
+      opener = /** @type {HTMLElement | null} */ (document.activeElement);
+      /** @type {HTMLElement | null | undefined} */ (sidebar?.querySelector('.mobile-close'))?.focus();
+    } else if (opener) {
+      if (opener.isConnected) opener.focus();
+      opener = null;
+    }
+  });
 </script>
+
+<svelte:window onkeydown={handleKeydown} />
 
 {#if $sidebarOpen}
   <div
     class="sidebar-overlay"
     onclick={toggleSidebar}
-    onkeydown={(e) => e.key === 'Escape' && toggleSidebar()}
-    role="button"
-    tabindex="-1"
-    aria-label="Close sidebar"
+    role="presentation"
   ></div>
 {/if}
 
-<aside class="sidebar" class:open={$sidebarOpen}>
+<aside id="sidebar" class="sidebar" bind:this={sidebar} class:open={$sidebarOpen}>
   <div class="sidebar-header">
     <div class="logo">
       <span class="logo-mark">Invoice</span>
@@ -53,6 +78,7 @@
     background: var(--color-bg-elevated);
     border-right: 1px solid var(--color-border);
     height: 100vh;
+    height: 100dvh;
     position: fixed;
     left: 0;
     top: 0;
@@ -93,16 +119,24 @@
       display: block;
     }
 
+    /* Hidden, not just moved: off-screen links would still take Tab stops.
+       The delay lets the slide-out finish first. */
     .sidebar {
       transform: translateX(-100%);
+      visibility: hidden;
+      transition: transform var(--transition-slow), visibility 0s linear 300ms;
     }
 
     .sidebar.open {
       transform: translateX(0);
+      visibility: visible;
+      transition: transform var(--transition-slow);
     }
 
     .mobile-close {
       display: flex;
+      /* A button that fades from hidden to visible cannot be focused on opening. */
+      transition: none;
     }
   }
 </style>

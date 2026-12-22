@@ -53,13 +53,12 @@
     justify-content: space-between;
     gap: var(--space-4);
     width: min(720px, calc(100% - 2rem));
-    padding: var(--space-4);
-    background: color-mix(in srgb, var(--color-bg-elevated) 92%, white);
+    padding: var(--space-3) var(--space-4);
+    background: var(--color-bg-elevated);
     border: 1px solid var(--color-border);
     border-radius: var(--radius-xl);
     box-shadow: var(--shadow-lg);
     z-index: 30;
-    backdrop-filter: blur(12px);
   }
 
   .bulk-action-info,

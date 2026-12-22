@@ -5,11 +5,13 @@
   import Header from '#lib/components/Header.svelte';
   import Icon from '#lib/components/Icons.svelte';
   import ConfirmModal from '#lib/components/ConfirmModal.svelte';
+  import LoadError from '#lib/components/LoadError.svelte';
   import TrashList from '#lib/components/trash/TrashList.svelte';
   import { getTrashItemName } from '#lib/trash/helpers.js';
 
   let items = $state([]);
   let loading = $state(true);
+  let loadError = $state(false);
   let emptying = $state(false);
   let restoring = $state(false);
   let showRestoreModal = $state(false);
@@ -22,9 +24,12 @@
 
   async function loadTrash() {
     loading = true;
+    loadError = false;
     try {
       items = await trashApi.list();
     } catch (error) {
+      // A failed refresh keeps the list it was refreshing.
+      loadError = items.length === 0;
       toast.error(error.message || 'Failed to load trash');
     } finally {
       loading = false;
@@ -86,7 +91,9 @@
   <div class="page-header">
     <div class="page-header-text">
       <h1>Trash</h1>
-      <p class="page-subtitle">{items.length} item{items.length !== 1 ? 's' : ''}</p>
+      {#if !loadError}
+        <p class="page-subtitle">{items.length} item{items.length !== 1 ? 's' : ''}</p>
+      {/if}
     </div>
     {#if items.length > 0}
       <button class="btn btn-danger" onclick={openEmptyModal}>
@@ -100,6 +107,8 @@
     <div class="loading-container">
       <div class="spinner"></div>
     </div>
+  {:else if loadError}
+    <LoadError message="Couldn't load the trash." onretry={loadTrash} />
   {:else}
     <div class="trash-info">
       <Icon name="info" size="sm" />
@@ -138,68 +147,21 @@
 
 <style>
   .page-content {
-    padding: var(--space-8);
     max-width: 900px;
-  }
-
-  .page-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    margin-bottom: var(--space-6);
-    gap: var(--space-4);
-  }
-
-  .page-header h1 {
-    font-size: 1.5rem;
-    font-weight: 600;
-    color: var(--color-text);
-    margin: 0;
-  }
-
-  .page-subtitle {
-    color: var(--color-text-secondary);
-    font-size: 0.875rem;
-    margin: var(--space-1) 0 0 0;
-  }
-
-  .loading-container {
-    display: flex;
-    justify-content: center;
-    padding: var(--space-12);
-  }
-
-  .spinner {
-    width: 32px;
-    height: 32px;
-    border: 3px solid var(--color-border);
-    border-top-color: var(--color-primary);
-    border-radius: 50%;
-    animation: spin 0.75s linear infinite;
   }
 
   .trash-info {
     display: flex;
     align-items: center;
     gap: var(--space-3);
-    padding: var(--space-4);
+    padding: var(--space-3) var(--space-4);
     background: var(--color-bg-sunken);
     border-radius: var(--radius-lg);
-    margin-bottom: var(--space-6);
+    margin-bottom: var(--space-4);
     color: var(--color-text-secondary);
   }
 
-  .trash-info :global(.icon) {
-    color: var(--color-text-tertiary);
-    flex-shrink: 0;
-  }
-
   .trash-info p {
-    font-size: 0.875rem;
-    line-height: 1.5;
-  }
-
-  @keyframes spin {
-    to { transform: rotate(360deg); }
+    font-size: var(--text-base);
   }
 </style>

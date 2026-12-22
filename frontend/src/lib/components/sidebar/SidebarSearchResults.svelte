@@ -29,7 +29,7 @@
             >
               <Icon name={group.icon} size="sm" />
               <div class="search-result-info">
-                <span class="search-result-title">{group.getTitle(item)}</span>
+                <span class="search-result-title num">{group.getTitle(item)}</span>
                 {#if group.getSubtitle(item)}
                   <span class="search-result-subtitle">{group.getSubtitle(item)}</span>
                 {/if}

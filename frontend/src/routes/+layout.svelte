@@ -103,14 +103,18 @@
     background: var(--color-bg);
   }
 
+  /* Paints the sidebar's column to the bottom of the page, past the fixed
+     sidebar itself. */
   .app-layout {
     min-height: 100vh;
+    background: var(--color-bg-elevated);
   }
 
   .main-content {
     margin-left: var(--sidebar-width);
     min-height: 100vh;
     background: var(--color-bg);
+    box-shadow: -1px 0 var(--color-border);
   }
 
   .unreachable {

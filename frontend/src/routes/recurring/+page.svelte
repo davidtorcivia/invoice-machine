@@ -7,6 +7,7 @@
   import Header from '#lib/components/Header.svelte';
   import Icon from '#lib/components/Icons.svelte';
   import ConfirmModal from '#lib/components/ConfirmModal.svelte';
+  import LoadError from '#lib/components/LoadError.svelte';
   import RecurringScheduleCard from '#lib/components/recurring/RecurringScheduleCard.svelte';
   import RecurringScheduleModal from '#lib/components/recurring/RecurringScheduleModal.svelte';
   import {
@@ -22,6 +23,7 @@
   // toggle has to ask the endpoint that actually exposes them.
   let smtpEnabled = $state(false);
   let loading = $state(true);
+  let loadError = $state(false);
   let saving = $state(false);
   let showModal = $state(false);
   let editingSchedule = $state(/** @type {import('#lib/types.js').RecurringSchedule|null} */ (null));
@@ -42,9 +44,12 @@
 
   async function loadSchedules() {
     loading = true;
+    loadError = false;
     try {
       schedules = await recurringApi.list({ active_only: false });
     } catch (error) {
+      // A failed refresh keeps the list it was refreshing.
+      loadError = schedules.length === 0;
       toast.error(error.message || 'Failed to load recurring schedules');
     } finally {
       loading = false;
@@ -196,7 +201,9 @@
   <div class="page-header">
     <div class="page-header-text">
       <h1>Recurring Invoices</h1>
-      <p class="page-subtitle">{schedules.length} schedule{schedules.length !== 1 ? 's' : ''}</p>
+      {#if !loadError}
+        <p class="page-subtitle">{schedules.length} schedule{schedules.length !== 1 ? 's' : ''}</p>
+      {/if}
     </div>
     <button class="btn btn-primary" onclick={openCreateModal}>
       <Icon name="plus" size="sm" />
@@ -208,14 +215,18 @@
     <div class="loading-container">
       <div class="spinner"></div>
     </div>
+  {:else if loadError}
+    <LoadError message="Couldn't load recurring schedules." onretry={loadSchedules} />
   {:else if schedules.length === 0}
-    <div class="empty-state">
-      <div class="empty-icon">
+    <div class="card empty-state">
+      <div class="empty-state-icon">
         <Icon name="repeat" size="xl" />
       </div>
-      <h3>No Recurring Schedules</h3>
-      <p>Create a recurring schedule to automatically generate invoices on a regular basis.</p>
-      <button class="btn btn-primary" onclick={openCreateModal}>
+      <div class="empty-state-title">No recurring schedules</div>
+      <div class="empty-state-description">
+        Create a schedule to generate invoices automatically on a regular basis.
+      </div>
+      <button class="btn btn-primary mt-6" onclick={openCreateModal}>
         <Icon name="plus" size="sm" />
         Create First Schedule
       </button>
@@ -276,73 +287,9 @@
 />
 
 <style>
-  .page-content {
-    padding: var(--space-8);
-    max-width: 1400px;
-  }
-
-  .page-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    margin-bottom: var(--space-6);
-    gap: var(--space-4);
-  }
-
-  .page-header h1 {
-    font-size: 1.5rem;
-    font-weight: 600;
-    color: var(--color-text);
-    margin: 0;
-  }
-
-  .page-subtitle {
-    color: var(--color-text-secondary);
-    font-size: 0.875rem;
-    margin: var(--space-1) 0 0 0;
-  }
-
-  .loading-container {
-    display: flex;
-    justify-content: center;
-    padding: var(--space-10);
-  }
-
-  .spinner {
-    width: 32px;
-    height: 32px;
-    border: 3px solid var(--color-border);
-    border-top-color: var(--color-primary);
-    border-radius: 50%;
-    animation: spin 0.75s linear infinite;
-  }
-
-  .empty-state {
-    text-align: center;
-    padding: var(--space-10);
-    background: var(--color-bg-elevated);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-lg);
-  }
-
-  .empty-icon {
-    color: var(--color-text-tertiary);
-    margin-bottom: var(--space-4);
-  }
-
-  .empty-state h3 {
-    margin: 0 0 var(--space-2);
-    color: var(--color-text);
-  }
-
-  .empty-state p {
-    color: var(--color-text-secondary);
-    margin-bottom: var(--space-4);
-  }
-
   .schedules-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr));
     gap: var(--space-4);
   }
 </style>

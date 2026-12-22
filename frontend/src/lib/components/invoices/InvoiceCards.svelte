@@ -1,29 +1,25 @@
 <script lang="ts">
-  import { createBubbler, stopPropagation } from 'svelte/legacy';
-
-  const bubble = createBubbler();
   import Icon from '#lib/components/Icons.svelte';
   import { formatDate, formatCurrency } from '#lib/stores.js';
-  import { getEffectiveStatus, isOverdue } from '#lib/invoices/list.js';
+  import { getEffectiveStatus, isBulkEligible, isOverdue } from '#lib/invoices/list.js';
 
-  let { invoices = [], selectedIds = new Set(), statusConfig = {}, ondelete, onmarkpaid, onnavigate, ontoggleselect } = $props();
+  let { invoices = [], selectedIds = new Set(), statusConfig = {}, ondelete, onmarkpaid, ontoggleselect } = $props();
 </script>
 
 <div class="invoice-cards">
-  {#each invoices as invoice}
+  {#each invoices as invoice (invoice.id)}
     {@const effectiveStatus = getEffectiveStatus(invoice)}
     {@const overdue = isOverdue(invoice)}
-    <div class="invoice-card" class:card-overdue={overdue} class:card-selected={selectedIds.has(invoice.id)}>
+    <div class="invoice-card" class:card-selected={selectedIds.has(invoice.id)}>
       <div class="card-checkbox">
         <input
           type="checkbox"
           checked={selectedIds.has(invoice.id)}
-          onclick={stopPropagation(bubble('click'))}
           onchange={() => ontoggleselect?.(invoice.id)}
           aria-label="Select invoice {invoice.invoice_number}"
         />
       </div>
-      <button class="invoice-card-main" onclick={() => onnavigate?.(invoice.id)}>
+      <a class="invoice-card-main" href="/invoices/{invoice.id}">
         <div class="invoice-card-header">
           <span class="invoice-card-number font-mono">#{invoice.invoice_number}</span>
           <span class="badge {statusConfig[effectiveStatus]?.class || 'badge-draft'}">
@@ -36,21 +32,18 @@
         {/if}
         <div class="invoice-card-footer">
           <span class="invoice-card-date" class:text-overdue={overdue}>
-            {invoice.due_date ? formatDate(invoice.due_date) : formatDate(invoice.issue_date)}
-            {#if overdue}
-              <span class="overdue-indicator">overdue</span>
-            {/if}
+            {invoice.due_date ? `Due ${formatDate(invoice.due_date)}` : `Issued ${formatDate(invoice.issue_date)}`}
           </span>
-          <span class="invoice-card-total">{formatCurrency(invoice.total, invoice.currency_code)}</span>
+          <span class="invoice-card-total num">{formatCurrency(invoice.total, invoice.currency_code)}</span>
         </div>
-      </button>
+      </a>
       <div class="invoice-card-actions">
-        {#if invoice.document_type !== 'quote' && (invoice.status === 'sent' || invoice.status === 'overdue')}
-          <button class="btn btn-ghost btn-icon" onclick={() => onmarkpaid?.(invoice.id)} title="Mark as paid">
+        {#if isBulkEligible('mark_paid', invoice)}
+          <button class="btn btn-ghost btn-icon" onclick={() => onmarkpaid?.(invoice.id)} title="Mark as paid" aria-label="Mark invoice {invoice.invoice_number} as paid">
             <Icon name="check" size="sm" />
           </button>
         {/if}
-        <button class="btn btn-ghost btn-icon" onclick={() => ondelete?.(invoice)} title="Delete">
+        <button class="btn btn-ghost btn-icon" onclick={() => ondelete?.(invoice)} title="Delete" aria-label="Delete invoice {invoice.invoice_number}">
           <Icon name="trash" size="sm" />
         </button>
       </div>
@@ -61,7 +54,7 @@
 <style>
   .invoice-cards {
     display: none;
-    padding: var(--space-3);
+    grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr));
     gap: var(--space-3);
   }
 
@@ -70,15 +63,10 @@
     grid-template-columns: auto 1fr auto;
     gap: var(--space-3);
     align-items: flex-start;
-    padding: var(--space-4);
+    padding: var(--space-3) var(--space-4);
     background: var(--color-bg-elevated);
     border: 1px solid var(--color-border);
     border-radius: var(--radius-lg);
-  }
-
-  .card-overdue {
-    border-color: color-mix(in srgb, var(--color-danger) 35%, var(--color-border));
-    background: color-mix(in srgb, var(--color-danger-light) 30%, var(--color-bg-elevated));
   }
 
   .card-selected {
@@ -87,11 +75,8 @@
   }
 
   .invoice-card-main {
-    border: 0;
-    background: none;
-    padding: 0;
-    text-align: left;
     min-width: 0;
+    color: var(--color-text);
   }
 
   .invoice-card-header,
@@ -112,14 +97,16 @@
   }
 
   .invoice-card-client {
-    color: var(--color-text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-weight: 500;
     margin-bottom: var(--space-1);
   }
 
   .invoice-card-items {
     color: var(--color-text-secondary);
-    font-size: 0.875rem;
+    font-size: var(--text-sm);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -128,7 +115,7 @@
 
   .invoice-card-date {
     color: var(--color-text-secondary);
-    font-size: 0.875rem;
+    font-size: var(--text-sm);
   }
 
   .invoice-card-actions {
@@ -137,25 +124,19 @@
     gap: var(--space-1);
   }
 
-  .overdue-indicator {
-    display: inline-block;
-    margin-left: var(--space-2);
-    padding: 0.125rem 0.375rem;
-    font-size: 0.625rem;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.025em;
-    color: var(--color-danger);
-    background-color: var(--color-danger-light);
-    border-radius: var(--radius-sm);
-  }
-
   .text-overdue {
     color: var(--color-danger);
     font-weight: 500;
   }
 
-  @media (max-width: 768px) {
+  .card-checkbox input {
+    display: block;
+    width: 18px;
+    height: 18px;
+    accent-color: var(--color-primary);
+  }
+
+  @media (max-width: 1100px) {
     .invoice-cards {
       display: grid;
     }

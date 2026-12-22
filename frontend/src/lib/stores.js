@@ -190,6 +190,20 @@ export const formatCurrency = (amount, currency = 'USD') => {
   }
 };
 
+/**
+ * One line per currency other than the headline one. Currencies are never added
+ * together, so each needs its own line or it would go unseen.
+ *
+ * @param {Record<string, any> | null | undefined} byCurrency
+ * @param {string} headline currency already shown
+ * @param {(totals: any) => string | number | null | undefined} pick
+ */
+export function otherCurrencyLines(byCurrency, headline, pick) {
+  return Object.entries(byCurrency || {})
+    .filter(([code, totals]) => code !== headline && Number(pick(totals)))
+    .map(([code, totals]) => formatCurrency(pick(totals), code));
+}
+
 /** @param {Date} date */
 const toLocalIsoDate = (date) => {
   const pad = (n) => String(n).padStart(2, '0');
