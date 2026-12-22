@@ -15,7 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 
 import invoice_machine.database as db
 from invoice_machine import app_runtime, shutdown
@@ -282,6 +282,42 @@ class TestChangesDuringTheSend:
         invoice, _, _ = await _reload(session_maker, late.id)
         assert not invoice.needs_pdf_regeneration
 
+    @pytest.mark.parametrize("after_data", ["ok", "drop"])
+    async def test_a_due_date_moved_during_a_reminder_gets_its_own_reminders(
+        self, session, make, mail, session_maker, after_data
+    ):
+        """Moving it restarts them; the finished send must not mark them as sent again."""
+        late = await make(late=8)
+        today = await business_today(session)
+        mail.after_data = after_data
+        _meanwhile(
+            mail,
+            session_maker,
+            lambda other: InvoiceService.update_invoice(
+                other, late.id, due_date=today + timedelta(days=1)
+            ),
+        )
+        await send_due_reminders(session, today=today)
+        invoice, _, _ = await _reload(session_maker, late.id)
+        # Three days before the new date has passed already; the rest are still to come.
+        assert invoice.reminders_sent_list == [-3]
+        async with session_maker() as later:
+            (result,) = await send_due_reminders(later, today=today + timedelta(days=2))
+        assert result["offset"] == 1
+
+    async def test_a_payment_during_an_unanswered_reminder_leaves_the_pdf_stale(
+        self, session, make, mail, session_maker
+    ):
+        late = await make(late=8)
+        mail.after_data = "drop"
+        _meanwhile(
+            mail, session_maker, lambda other: PaymentService.record_payment(other, late.id, "40")
+        )
+        assert (await send_reminder_now(session, late.id))["success"] is False
+        invoice, _, _ = await _reload(session_maker, late.id)
+        assert invoice.needs_pdf_regeneration
+        assert invoice.reminders_sent_list == [-3, 1, 7]
+
 
 class TestChangesDuringTheSweep:
     """The sweep reads its list once and can take minutes to work through it."""
@@ -455,13 +491,20 @@ class TestMarkedSentByHand:
         (result,) = await send_due_reminders(session, today=later)
         assert result["offset"] == 7
 
-    async def test_undoing_a_payment_does_not_restart_the_clock(self, session, make, mail):
-        """That also ends in "sent", and must not stop an old debt from being chased."""
+    @pytest.mark.parametrize("marked_on_record", [True, False])
+    async def test_undoing_a_payment_does_not_restart_the_clock(
+        self, session, make, mail, marked_on_record
+    ):
+        """That also ends in "sent", and must not stop an old debt from being chased.
+
+        An invoice from before the history was kept has that event and no other.
+        """
         late = await make(late=5, status="sent")
+        events = InvoiceEvent.invoice_id == late.id
         await session.execute(
-            update(InvoiceEvent)
-            .where(InvoiceEvent.invoice_id == late.id)
-            .values(created_at=utc_now() - timedelta(days=30))
+            update(InvoiceEvent).where(events).values(created_at=utc_now() - timedelta(days=30))
+            if marked_on_record
+            else delete(InvoiceEvent).where(events)
         )
         await session.commit()
         await InvoiceService.update_invoice(session, late.id, status="paid")

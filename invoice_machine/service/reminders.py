@@ -204,10 +204,17 @@ def due_offsets_for(
 
 
 async def _mark_reminders_sent(
-    session: AsyncSession, invoice: Invoice, offsets: list[int], *, delivered: bool
+    session: AsyncSession, invoice: Invoice, offsets: list[int], today: date, *, delivered: bool
 ) -> None:
     """Add ``offsets`` to the invoice's sent reminders and commit."""
-    sent = sorted({*invoice.reminders_sent_list, *offsets})
+    from invoice_machine.service.common import lock_invoice
+
+    # A due date moved during the send restarted the reminders. Offsets still ahead of
+    # the new date were not covered, or the client would never hear about that date.
+    await lock_invoice(session, invoice)
+    elapsed = (today - invoice.due_date).days if invoice.due_date else None
+    covered = [offset for offset in offsets if elapsed is not None and offset <= elapsed]
+    sent = sorted({*invoice.reminders_sent_list, *covered})
     # Core UPDATE with updated_at pinned: the column's onupdate would
     # otherwise mark the invoice stale and force a PDF re-render. Pinned to the
     # column, because an edit made during the send has moved it and must do that.
@@ -256,7 +263,7 @@ async def _send_reminder(
         # Not after a plain failure, so a transient SMTP error retries tomorrow instead
         # of being silently swallowed. A message that may have been delivered counts
         # as sent here, or the client would get another copy every day.
-        await _mark_reminders_sent(session, invoice, covers, delivered=delivered)
+        await _mark_reminders_sent(session, invoice, covers, today, delivered=delivered)
     return result
 
 
