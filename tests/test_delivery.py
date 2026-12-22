@@ -14,6 +14,7 @@ from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
+import anyio
 import pytest
 from sqlalchemy import delete, select, update
 
@@ -610,6 +611,25 @@ class TestShutdown:
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+        invoice, _, events = await _reload(session_maker, draft.id)
+        assert invoice.status == "sent"
+        assert "emailed" in [event["type"] for event in events]
+
+    async def test_a_cancelled_mcp_tool_records_its_send_too(self, make, mail, session_maker):
+        """anyio cancels a scope again on every turn of the loop, not once."""
+        draft = await make()
+        mail.after_data = "late"
+
+        async def tool():
+            async with session_maker() as own:
+                await send_invoice_email(own, draft.id)
+
+        async with anyio.create_task_group() as tools:
+            tools.start_soon(tool)
+            while not mail.received:
+                await asyncio.sleep(0.01)
+            tools.cancel_scope.cancel()
+
         invoice, _, events = await _reload(session_maker, draft.id)
         assert invoice.status == "sent"
         assert "emailed" in [event["type"] for event in events]

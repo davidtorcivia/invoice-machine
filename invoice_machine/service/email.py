@@ -96,11 +96,12 @@ async def send_invoice_email(
         # here would expire the rows its loop is still holding.
         raise
     except asyncio.CancelledError:
-        # The app is stopping and could not wait any longer. The thread sending the
-        # message is still running, so record it here or the next start sends it again.
+        # The app is stopping, or an MCP client cancelled the tool, and could not wait any
+        # longer. The thread sending the message is still running, so record it here or the
+        # next start sends it again.
         result = {
             "success": False,
-            "error": "The app stopped before the mail server answered, so the message may "
+            "error": "Sending was stopped before the mail server answered, so the message may "
             "have been delivered. Check before sending it again.",
             "retry": False,
         }

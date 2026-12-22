@@ -9,6 +9,8 @@ from collections.abc import Awaitable, Callable, Coroutine
 from contextvars import ContextVar, copy_context
 from typing import Any, ParamSpec, TypeVar
 
+import anyio
+
 logger = logging.getLogger(__name__)
 
 _P = ParamSpec("_P")
@@ -43,10 +45,13 @@ def finish_before_cancel(
         try:
             return await asyncio.shield(task)
         except asyncio.CancelledError:
-            await asyncio.wait({task}, timeout=FINISH_SECONDS)
-            if not task.done():
-                task.cancel()
-                await asyncio.wait({task}, timeout=WRAP_UP_SECONDS)
+            # MCP cancels a tool through anyio, which cancels again on every turn of the
+            # loop and would end these waits at once.
+            with anyio.CancelScope(shield=True):
+                await asyncio.wait({task}, timeout=FINISH_SECONDS)
+                if not task.done():
+                    task.cancel()
+                    await asyncio.wait({task}, timeout=WRAP_UP_SECONDS)
             if task.done() and not task.cancelled() and (error := task.exception()):
                 logger.error("%s failed during shutdown: %s", work.__name__, error)
             raise
