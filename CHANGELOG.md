@@ -8,6 +8,41 @@ Notable changes to Invoice Machine. Format based on
 
 ### Added
 
+- Reports show money received in a period, by payment date, next to what has
+  been paid on the invoices issued in it. The revenue API returns both, as
+  `received` and `paid`. Use `received` for cash-basis tax.
+- `PUT /api/invoices/{id}` accepts `items`, the full list of line items. Lines
+  with an `id` are updated, lines without one are added, and lines left out are
+  deleted, together with the other fields in one transaction.
+- `GET /api/invoices/{id}/events` lists an invoice's history: created, status
+  changes, payments recorded and deleted, and quote conversion.
+- Client analytics include what each client owes, per currency.
+- Send a payment reminder on request: `POST /api/invoices/{id}/send-reminder`
+  and the MCP tool `send_invoice_reminder`, which asks before sending. It works
+  with automatic reminders off, and the schedule does not chase the same client
+  again that day.
+- Every invoice email, reminder and failed send is recorded in the invoice's
+  history, along with when the client was first emailed.
+- `{payment_summary}` email placeholder: the amount due, the due date and the
+  pay link, as they apply to the document.
+- `python -m invoice_machine.tasks.reset_password` sets a new password when the
+  old one is lost, and signs out every session.
+- Settings shows the age of the last backup, in red when automatic backups have
+  stopped running. Pre-restore copies are listed too, so a wrong restore can be
+  undone from the page.
+- MCP: `get_invoice_activity` lists what happened to an invoice: emails sent,
+  emails that failed, and so on.
+- MCP: `create_client` and `update_client` accept `preferred_currency`, and
+  `update_business_profile` accepts `default_currency_code`.
+- A scheduled invoice whose automatic email failed is sent again, up to 5
+  attempts in total within 7 days, and each failure is recorded in the invoice's
+  history.
+- The bot skill file documents payments, payment links, quote conversion, aging,
+  the consolidated summary and exports.
+- The invoice page opens with the balance, due date and status. On small screens
+  payments come before the reference details.
+- Invoices in the API carry `is_overdue`, `first_sent_at` and the client's
+  response to a quote.
 - MCP `download_pdf` tool. It returns an invoice's PDF as an embedded
   `application/pdf` resource, so a model can fetch the file itself instead of
   getting a URL that needs a browser login. Stale PDFs are re-rendered first.
@@ -29,6 +64,82 @@ Notable changes to Invoice Machine. Format based on
 
 ### Changed
 
+- **Take a backup before upgrading.** Migration 024 changes tax rates to three
+  decimals and adds the invoice history. Stored totals are not recalculated.
+  Every PDF is rendered again the next time it is downloaded or emailed, in the
+  new layout.
+- Unit prices finer than two decimals and tax rates finer than three are refused
+  instead of silently rounded. Existing recurring schedules still round.
+- Invoices and recurring schedules created without a currency use the client's
+  preferred currency, then the business default. They used to be USD.
+- "Paid" in the revenue summary and client totals counts partial payments.
+  Before, only fully paid invoices counted, so two Paid figures on the Reports
+  page could disagree.
+- The dashboard's paid this month is the sum of payments dated this month in the
+  business timezone.
+- The Overdue filter includes invoices past due that the hourly sweep has not
+  marked yet, and the Sent filter leaves them out.
+- Changing the issue date keeps a due date you set yourself, unless it would
+  fall before the new issue date.
+- Changing the default currency clears the saved exchange rates, which were
+  rates into the old currency.
+- The invoices CSV shows 0.00 due for drafts, quotes and cancelled invoices.
+- Invoices are emailed to the client's current address. The address copied onto
+  the invoice is used only when the client has none.
+- Emailing an invoice creates its pay link first when online payments are on and
+  the app base URL is reachable by clients, so the PDF and the default email
+  include it.
+- The default email and reminder state the balance due rather than always the
+  full total, and say so when an invoice is paid or cancelled. Quotes show
+  "Valid until". `{line_items}` is cut at 500 characters. Saved templates are
+  not changed.
+- Reminders whose date had already passed when the client first got the invoice
+  are skipped, so an invoice due on receipt is not chased the same day.
+- Invoices are marked overdue hourly instead of once a day at 01:00 UTC.
+- A nightly backup missed while the app was off is taken at the next start.
+  Automatic invoice emails that failed are retried hourly.
+- Client email addresses are checked when they are entered or changed.
+- Frontend files are compressed and cached properly, and unknown `/api` and
+  `/_app` paths return 404 instead of the app page.
+- A recurring schedule created with only a first invoice date repeats on that
+  day instead of the 1st.
+- A recurring schedule needs at least one line item. Existing schedules without
+  any still create a draft, but it is not emailed.
+- MCP line items with unknown fields, such as `rate` instead of `unit_price`,
+  are refused.
+- MCP tools use the business timezone when a date is omitted.
+- Invoice PDFs lead with what is owed now. A part-paid invoice shows Total, Paid
+  and a large Balance Due, and a paid one says "Paid in full" with the date.
+  Cancelled invoices are marked Cancelled. Quotes show Quote Total. Quotes,
+  cancelled invoices and settled invoices no longer print payment details or a
+  pay link; the stored setting is kept, so a converted quote still shows them.
+- PDF layout: documents longer than one page have page numbers ("Page 1 of 3")
+  and the document number on later pages, payment details and the pay link share
+  one box, and Subtotal prints only when there is tax.
+- PDFs print your business country under your address. The field defaults to
+  United States, so check Settings if you are elsewhere and never set it.
+- The Docker image includes Inter, DejaVu, WenQuanYi Zen Hei and Noto Color
+  Emoji for PDFs, which makes it larger.
+- Picking Paid or Cancelled in the status dropdown, or changing a paid invoice,
+  asks first. An arrow key could record a full payment.
+- Saving an edited invoice is one request, so a refused save changes nothing and
+  the form keeps your edits.
+- A new recurring schedule starts with the client's currency and payment terms.
+- Quantities and hours accept up to three decimals, such as 1.33 hours, and tax
+  rates such as 8.875% can be typed everywhere.
+- Clearing the SMTP username also removes the saved SMTP password.
+- Reports show Invoiced (by issue date) and Received (by payment date) as
+  separate figures and bars, instead of one Paid number. Periods read "Jan 2026"
+  and "Q1 2026", other currencies are listed under each headline amount, and the
+  chart colours are distinguishable for colour-blind users.
+- The invoice table fits a 1280px window with one line per invoice. Narrower
+  windows and tablets get cards with a sort menu.
+- The client page loads its invoices and quotes 25 at a time.
+- The dashboard lists recent invoices by issue date.
+- Text, badges and buttons have stronger contrast in both themes, keyboard focus
+  is visible everywhere, and spacing and type sizes are consistent across pages.
+- Bulk actions on invoices skip the ones they do not apply to, such as quotes
+  when marking as paid, and say how many were skipped.
 - The frontend is on SvelteKit 3 (adapter-static 4, TypeScript 6). SvelteKit
   2.70.4, the last 2.x release, carries a high-severity advisory with no 2.x
   fix. The kit config moved from `svelte.config.js` into the `sveltekit()`
@@ -54,6 +165,85 @@ Notable changes to Invoice Machine. Format based on
 
 ### Fixed
 
+- Marking an invoice paid twice at the same moment recorded two payments.
+- Lowering the total of an invoice marked paid left it overpaid when its lines
+  were saved together.
+- The paid date did not follow a corrected payment date, or an invoice marked
+  paid again after being reverted.
+- Payments, invoices and reports near midnight used the UTC date instead of the
+  business date, which could move income into the wrong year.
+- Moving a due date did not restart payment reminders.
+- Exchange rates captured before a change of default currency were applied to
+  the new currency in the converted totals.
+- Yen and other currencies without cents could get fractional line totals, tax
+  and totals.
+- A client with a tax rate made the client list fail with a server error.
+- Out-of-range ids, page numbers, prices and dates, and invalid client tax rates
+  and currencies, return an explanation instead of a server error.
+- CSV exports send rows in batches instead of one at a time.
+- S3 backup cleanup could delete unrelated files whose names started with the
+  backup prefix, and looked at only the first 1,000. It now touches only this
+  app's own backups.
+- A cleared S3 path prefix put backups in a folder named `None/`. The default
+  prefix is used now. Copies already in `None/` are no longer listed or pruned;
+  move or delete them by hand.
+- A mail server that stopped answering could keep the app from starting.
+- One Stripe checkout could be recorded as two payments, and an unrelated sale
+  on the same Stripe account could be recorded against an invoice.
+- Stripe payments are dated when the client paid, and payments entered without a
+  date use today's date, both in the business timezone instead of UTC.
+- The pay page said a payment was received before it had arrived.
+- A balance Stripe cannot charge, such as a fraction of a yen, returned a server
+  error.
+- Emails failed for addresses with an apostrophe or an international domain, for
+  several addresses in one field, and for subjects built from multi-line text.
+- Outgoing email had no Date or Message-ID header.
+- Browsers could show an old invoice PDF after a correction, or the old app
+  after an upgrade.
+- The Books Machine export no longer holds up other requests while it is built.
+- Changing the day of a recurring schedule could bill a period twice or skip it.
+- Custom email templates on recurring schedules were sent with their
+  placeholders unfilled.
+- Triggering a schedule could fail when another invoice was created at the same
+  moment.
+- Out-of-range ids and prices on recurring schedules returned a server error.
+- The bot skill file's email examples put a literal `\n` into messages.
+- The PDF footer covered whatever was at the bottom of the page: a line item,
+  the totals or the bank details, depending on the number of lines.
+- Changing bank details, address, logo or accent color now updates existing PDFs
+  the next time they are downloaded or emailed. The old ones were still sent.
+- Chinese, Japanese and Korean text and emoji printed as empty boxes in PDFs
+  made by the Docker image.
+- A long unbroken word or reference no longer pushes amounts and dates off the
+  page, and amounts such as "1,500.00 EUR" stay on one line.
+- The state and postal code are printed when the city is empty.
+- Clicking a field in the recurring schedule or payment method dialog no longer
+  closes it.
+- Record payment opens as a dialog over the page instead of at the end of it.
+- A line item missing its price, description or quantity stops the save and is
+  pointed out. It used to be dropped without a word.
+- A schedule can no longer be saved without a line item.
+- Escape and Tab keep working in a dialog after an action in it fails, and a
+  dialog stays open while its request is running.
+- Status buttons are disabled while a change is being saved.
+- Emptied SMTP fields and an emptied default tax rate are cleared instead of
+  keeping the old value.
+- Generate Now says when the invoice was created but its email could not be
+  sent.
+- Send Email fills in the address the server would use.
+- New Invoice opened from a client keeps that client's currency and terms when
+  the business settings load slowly.
+- Convert to Invoice is hidden on a quote that was already converted.
+- Some buttons had black text in the dark theme.
+- A slow response to an earlier filter could replace the results of a newer one
+  on the invoice and client lists.
+- A failed load on the invoices, clients, recurring and trash pages looked like
+  an empty account. It now says so and offers a retry.
+- Clicking Invoices or Clients in the sidebar kept the old filters applied.
+- Pressing Enter on a client card's Delete button opened the client instead of
+  asking to confirm.
+- On a 768px-wide screen the menu stayed open after choosing a page. The mobile
+  menu also closes on Escape and no longer takes Tab stops while hidden.
 - Payment reminders were skipped for the day when the send hour was missed, by
   a DST change skipping that hour or a restart during it. The hourly check now
   sweeps once a day, at the first run at or after the send hour.
