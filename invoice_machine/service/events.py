@@ -59,6 +59,16 @@ async def record_event(
 async def record_link_opened(session: AsyncSession, invoice_id: int, since: datetime) -> None:
     """Note that the client link was opened, unless that is already noted after ``since``.
 
+async def record_status_change(
+    session: AsyncSession, invoice_id: int, previous: str, status: str
+) -> None:
+    """Log a move from one status to another; nothing when it did not change."""
+    if status != previous:
+        # A dict because "from" is a Python keyword.
+        detail: dict[str, Any] = {"from": previous, "to": status}
+        await record_event(session, invoice_id, STATUS_CHANGED, **detail)
+
+
     Mail scanners and link previews open links too, so this is weak evidence that a
     person read anything. One statement, because a preview and the reader can arrive
     together and would both find no earlier entry.

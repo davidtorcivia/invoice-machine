@@ -3,7 +3,6 @@
 import json
 from datetime import date
 from decimal import Decimal
-from typing import Any
 
 from sqlalchemy import and_, asc, delete, desc, func, not_, or_, select, update
 from sqlalchemy.exc import IntegrityError
@@ -21,7 +20,6 @@ from invoice_machine.service.common import (
     normalize_tax_rate,
     normalize_unit_price,
     past_due_expr,
-    quantize_money,
     quantize_quantity,
     recalculate_invoice_totals,
     resolve_currency,
@@ -35,10 +33,13 @@ from invoice_machine.service.events import (
     CREATED,
     PAYMENT_DELETED,
     PAYMENT_RECORDED,
-    STATUS_CHANGED,
     record_event,
+    record_status_change,
 )
 from invoice_machine.service.payments import (
+    MARKED_PAID_METHOD,
+    lower_marked_paid_rows,
+    marked_paid_rows,
     paid_at_for,
     recalculate_invoice_payments,
     record_payment_event,
@@ -48,39 +49,6 @@ from invoice_machine.service.reminders import business_today
 from invoice_machine.utils import normalize_invoice_number_override, utc_now
 
 _MARKED_PAID_NOTE = "Marked paid"
-_MARKED_PAID_METHOD = "system_mark_paid"
-
-
-async def _marked_paid_rows(session: AsyncSession, invoice: Invoice) -> list[Payment]:
-    """The synthetic mark-paid payments, newest first."""
-    rows = await session.execute(
-        select(Payment)
-        .where(Payment.invoice_id == invoice.id, Payment.method == _MARKED_PAID_METHOD)
-        .order_by(Payment.id.desc())
-    )
-    return list(rows.scalars())
-
-
-async def _lower_marked_paid(session: AsyncSession, invoice: Invoice) -> None:
-    """Shrink mark-paid rows to a lowered total; real payments are never touched.
-
-    A mark-paid row means "settled in full", so money above the new total was never
-    received.
-    """
-    excess = quantize_money(invoice.amount_paid or 0) - quantize_money(invoice.total or 0)
-    if excess <= 0:
-        return
-    for payment in await _marked_paid_rows(session, invoice):
-        cut = min(excess, quantize_money(payment.amount))
-        if cut == quantize_money(payment.amount):
-            await record_payment_event(session, PAYMENT_DELETED, payment)
-            await session.execute(delete(Payment).where(Payment.id == payment.id))
-        else:
-            payment.amount = quantize_money(payment.amount) - cut
-        excess -= cut
-        if excess <= 0:
-            break
-    await session.flush()
 
 
 async def _sync_invoice_money(
@@ -88,7 +56,7 @@ async def _sync_invoice_money(
 ) -> None:
     """Recompute totals; resync paid/sent only when a payment ledger exists.
 
-    ``lower_marked_paid`` is only safe when every line changes in one call. Saving
+    ``lower_marked_paid`` is only safe when the whole change is in one call. Saving
     600+400 as 400+600 one line at a time passes through 800, and a mark-paid row cut
     to that would leave the invoice 200 short.
     """
@@ -96,20 +64,21 @@ async def _sync_invoice_money(
     # An item edit that leaves the totals alone issues no UPDATE, so onupdate never
     # fires; the PDF freshness check needs updated_at to move.
     invoice.updated_at = utc_now()
-    if invoice.amount_paid and invoice.amount_paid > 0:
+    # "paid" without a payment is an invoice settled at zero, which now has a total.
+    if (invoice.amount_paid or 0) > 0 or (invoice.status == "paid" and invoice.total > 0):
         if lower_marked_paid:
-            await _lower_marked_paid(session, invoice)
+            await lower_marked_paid_rows(session, invoice)
         await recalculate_invoice_payments(session, invoice)
 
 
 async def _drop_marked_paid_placeholder(session: AsyncSession, invoice: Invoice) -> None:
     """Remove the synthetic row written by mark-paid so a revert actually un-pays."""
-    for payment in await _marked_paid_rows(session, invoice):
+    for payment in await marked_paid_rows(session, invoice):
         await record_payment_event(session, PAYMENT_DELETED, payment)
     await session.execute(
         delete(Payment).where(
             Payment.invoice_id == invoice.id,
-            Payment.method == _MARKED_PAID_METHOD,
+            Payment.method == MARKED_PAID_METHOD,
         )
     )
     await session.flush()
@@ -356,21 +325,12 @@ async def _apply_dates_and_number(
     invoice.reminders_sent = json.dumps(still_sent) if still_sent else None
 
 
-async def _record_status_change(
-    session: AsyncSession, invoice_id: int, previous: str, status: str
-) -> None:
-    if status != previous:
-        # A dict because "from" is a Python keyword.
-        detail: dict[str, Any] = {"from": previous, "to": status}
-        await record_event(session, invoice_id, STATUS_CHANGED, **detail)
-
-
 async def apply_status(session: AsyncSession, invoice: Invoice, status: str) -> None:
     """Move an invoice to a status at the owner's request, and log the change."""
     await lock_invoice(session, invoice)
     previous = invoice.status
     await _transition(session, invoice, status)
-    await _record_status_change(session, invoice.id, previous, invoice.status)
+    await record_status_change(session, invoice.id, previous, invoice.status)
 
 
 async def _transition(session: AsyncSession, invoice: Invoice, status: str) -> None:
@@ -388,7 +348,7 @@ async def _transition(session: AsyncSession, invoice: Invoice, status: str) -> N
                 amount=remaining,
                 currency_code=invoice.currency_code,
                 payment_date=today,
-                method=_MARKED_PAID_METHOD,
+                method=MARKED_PAID_METHOD,
                 notes=_MARKED_PAID_NOTE,
             )
             session.add(payment)
@@ -858,10 +818,10 @@ class InvoiceService:
         if replacement is not None:
             await _replace_items(session, invoice, replacement)
         if replacement is not None or tax_fields_changed:
-            await _sync_invoice_money(session, invoice, lower_marked_paid=replacement is not None)
+            await _sync_invoice_money(session, invoice, lower_marked_paid=True)
         if status == "paid":
             await _transition(session, invoice, status)
-        await _record_status_change(session, invoice.id, previous_status, invoice.status)
+        await record_status_change(session, invoice.id, previous_status, invoice.status)
         await withdraw_outdated_response(session, invoice, terms_before)
 
         if notes is not None:
@@ -930,7 +890,8 @@ class InvoiceService:
         quote.updated_at = utc_now()
         await record_event(
             session,
-            quote.id,
+            # Not quote.id: a numbering retry rolls back, which expires the quote.
+            quote_id,
             CONVERTED,
             invoice_id=invoice.id,
             invoice_number=invoice.invoice_number,
@@ -1020,7 +981,10 @@ class InvoiceService:
         # Resolve the parent first: inserting against a missing invoice_id would
         # trip the foreign key and surface as a 500 instead of a clean 404.
         invoice = await session.get(Invoice, invoice_id)
-        if invoice is None or invoice.deleted_at is not None:
+        if invoice is None:
+            return None
+        await lock_invoice(session, invoice)
+        if invoice.deleted_at is not None:
             return None
         terms_before = await quote_terms(session, invoice)
 
@@ -1069,6 +1033,8 @@ class InvoiceService:
                 raise ValueError(f"Invalid unit type. Must be one of: {valid_unit_types}")
 
         invoice = await session.get(Invoice, item.invoice_id)
+        if invoice is not None:
+            await lock_invoice(session, invoice)
         terms_before = await quote_terms(session, invoice) if invoice else None
 
         if description is not None:
@@ -1103,6 +1069,8 @@ class InvoiceService:
             return False
 
         invoice = await session.get(Invoice, item.invoice_id)
+        if invoice is not None:
+            await lock_invoice(session, invoice)
         terms_before = await quote_terms(session, invoice) if invoice else None
         await session.delete(item)
 
@@ -1125,7 +1093,7 @@ class InvoiceService:
         )
         marked = list(result.scalars())
         for invoice_id in marked:
-            await _record_status_change(session, invoice_id, "sent", "overdue")
+            await record_status_change(session, invoice_id, "sent", "overdue")
         await session.commit()
         return len(marked)
 

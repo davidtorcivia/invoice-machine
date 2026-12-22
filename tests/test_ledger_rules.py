@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy import select
 
 from invoice_machine.database import Payment
-from invoice_machine.service import analytics
+from invoice_machine.service import analytics, invoices
 from invoice_machine.service.clients import ClientService
 from invoice_machine.service.events import list_events
 from invoice_machine.service.export import export_csv_text
@@ -523,6 +523,176 @@ async def test_paid_and_items_together_settle_the_new_total(db_session):
     assert (paid.status, paid.total, paid.amount_paid) == ("paid", 150, 150)
 
 
+async def _stripe(session, invoice_id, amount, day=date(2026, 6, 10), external_id="cs_1"):
+    return await PaymentService.record_payment(
+        session,
+        invoice_id,
+        amount,
+        day,
+        method="stripe",
+        provider="stripe",
+        external_id=external_id,
+        allow_overpayment=True,
+    )
+
+
+async def test_a_late_stripe_payment_replaces_the_mark_paid_placeholder(
+    db_session, business_profile, monkeypatch
+):
+    """The owner saw the money in Stripe and marked it paid before the webhook landed."""
+    _freeze(monkeypatch, 2026, 6, 15, 12)
+    invoice = await _sent(db_session, 1000)
+    await PaymentService.record_payment(
+        db_session, invoice.id, 300, date(2026, 6, 1), method="check"
+    )
+    await InvoiceService.update_invoice(db_session, invoice.id, status="paid")
+    await _stripe(db_session, invoice.id, 700)
+
+    assert await _payments(db_session, invoice.id) == [
+        (300, date(2026, 6, 1), "check"),
+        (700, date(2026, 6, 10), "stripe"),
+    ]
+    await db_session.refresh(invoice)
+    assert (invoice.status, invoice.amount_paid) == ("paid", 1000)
+    # The day the money came in, not the day someone clicked.
+    assert invoice.paid_at.date() == date(2026, 6, 10)
+    june = await analytics.revenue_summary(db_session, date(2026, 6, 1), date(2026, 6, 30))
+    assert june["totals"]["received"] == "1000.00"
+
+    # If the client did pay twice, this is where the owner can see it.
+    newest, stripe, *_ = await list_events(db_session, invoice.id)
+    assert (stripe["type"], stripe["detail"]["method"]) == ("payment_recorded", "stripe")
+    assert newest["type"] == "payment_deleted"
+    assert newest["detail"] == {
+        "amount": "700.00",
+        "currency_code": "USD",
+        "payment_date": "2026-06-15",
+        "method": "system_mark_paid",
+    }
+
+
+async def test_a_placeholder_cut_in_part_is_recorded(db_session):
+    invoice = await _sent(db_session, 100)
+    await InvoiceService.update_invoice(db_session, invoice.id, status="paid")
+    await _stripe(db_session, invoice.id, 40)
+
+    rows = {method: amount for amount, _, method in await _payments(db_session, invoice.id)}
+    assert rows == {"system_mark_paid": 60, "stripe": 40}
+    [newest, *_] = await list_events(db_session, invoice.id)
+    assert newest["type"] == "payment_deleted"
+    assert (newest["detail"]["amount"], newest["detail"]["remaining"]) == ("40.00", "60.00")
+
+
+async def test_paying_online_twice_is_still_an_overpayment(db_session):
+    invoice = await _sent(db_session, 100)
+    await _stripe(db_session, invoice.id, 100)
+    await _stripe(db_session, invoice.id, 100, external_id="cs_2")
+    await db_session.refresh(invoice)
+    assert invoice.amount_paid == 200
+
+
+async def test_taking_the_tax_off_lowers_a_mark_paid_placeholder(db_session):
+    """No line changes, so an assistant sends no items."""
+    invoice = await _sent(db_session, 1000, tax_enabled=1, tax_rate=Decimal("8.875"))
+    await InvoiceService.update_invoice(db_session, invoice.id, status="paid")
+    invoice = await InvoiceService.update_invoice(db_session, invoice.id, tax_enabled=0)
+    assert (invoice.status, invoice.total, invoice.amount_paid) == ("paid", 1000, 1000)
+
+
+@pytest.mark.parametrize("how", ["items", "add_item"])
+async def test_lines_added_after_marking_an_empty_invoice_paid_are_owed(db_session, how):
+    invoice = await _sent(db_session)
+    invoice = await InvoiceService.update_invoice(db_session, invoice.id, status="paid")
+    assert (invoice.status, invoice.total) == ("paid", 0)
+
+    line = {"description": "Work", "quantity": 1, "unit_price": 500}
+    if how == "items":
+        await InvoiceService.update_invoice(db_session, invoice.id, items=[line])
+    else:
+        await InvoiceService.add_item(db_session, invoice.id, **line)
+
+    await db_session.refresh(invoice)
+    assert (invoice.status, invoice.amount_due, invoice.paid_at) == ("sent", 500, None)
+    assert (await analytics.dashboard_summary(db_session))["total_outstanding"] == "500.00"
+
+
+async def test_an_online_payment_takes_the_invoice_out_of_draft(
+    db_session, business_profile, monkeypatch
+):
+    """Its page stays open after "Back to Draft", so the client can still pay."""
+    _freeze(monkeypatch, 2026, 6, 15, 12)
+    invoice = await _sent(db_session, 100)
+    await InvoiceService.update_invoice(db_session, invoice.id, status="draft")
+    await _stripe(db_session, invoice.id, 100)
+
+    await db_session.refresh(invoice)
+    assert (invoice.status, invoice.paid_at.date()) == ("paid", date(2026, 6, 10))
+    assert (await analytics.dashboard_summary(db_session))["paid_this_month"] == "100.00"
+    changes = [
+        e["detail"] for e in await list_events(db_session, invoice.id) if "to" in e["detail"]
+    ]
+    assert changes[0] == {"from": "draft", "to": "sent"}
+
+
+async def test_a_payment_typed_in_leaves_a_draft_a_draft(db_session):
+    invoice = await _sent(db_session, 100)
+    await InvoiceService.update_invoice(db_session, invoice.id, status="draft")
+    await PaymentService.record_payment(db_session, invoice.id, 100)
+    await db_session.refresh(invoice)
+    assert invoice.status == "draft"
+
+
+async def test_a_payment_sees_a_total_raised_since_the_invoice_was_read(session_maker):
+    async with session_maker() as paying, session_maker() as editing:
+        invoice = await _sent(paying, 100)
+        await InvoiceService.add_item(editing, invoice.id, "Extra", unit_price=50)
+        await _stripe(paying, invoice.id, 100)
+
+    async with session_maker() as session:
+        invoice = await InvoiceService.get_invoice(session, invoice.id)
+        assert (invoice.status, invoice.amount_due) == ("sent", 50)
+
+
+@pytest.mark.parametrize(
+    ("edit", "expected"),
+    [("add", ("sent", 50)), ("update", ("sent", 50)), ("remove", ("paid", 0))],
+)
+async def test_an_item_edit_sees_a_payment_made_since_the_invoice_was_read(
+    session_maker, edit, expected
+):
+    async with session_maker() as editing, session_maker() as paying:
+        prices = (100, 50) if edit == "remove" else (100,)
+        invoice = await _sent(editing, *prices)
+        item_id = invoice.items[-1].id
+        await _stripe(paying, invoice.id, 100)
+        if edit == "add":
+            await InvoiceService.add_item(editing, invoice.id, "Extra", unit_price=50)
+        elif edit == "update":
+            await InvoiceService.update_item(editing, item_id, unit_price=150)
+        else:
+            await InvoiceService.remove_item(editing, item_id)
+
+    async with session_maker() as session:
+        invoice = await InvoiceService.get_invoice(session, invoice.id)
+        assert (invoice.status, invoice.amount_due) == expected
+
+
+async def test_a_payment_retried_alongside_itself_is_recorded_once(session_maker):
+    """Both calls wait for the same lock; the second must find the payment, not a refusal."""
+    async with session_maker() as session:
+        invoice_id = (await _sent(session, 100)).id
+
+    async def pay():
+        async with session_maker() as session:
+            payment = await PaymentService.record_payment(
+                session, invoice_id, 100, idempotency_key="once"
+            )
+            return payment.id
+
+    first, second = await asyncio.gather(pay(), pay())
+    assert first == second
+
+
 # --- History ---------------------------------------------------------------------------
 
 
@@ -564,6 +734,25 @@ async def test_converting_is_recorded_on_the_quote(db_session):
         "invoice_number": invoice.invoice_number,
     }
     assert await _event_types(db_session, invoice.id) == ["created"]
+
+
+async def test_converting_survives_a_number_taken_at_the_same_moment(db_session, monkeypatch):
+    """The retry rolls back, which expires the quote the history entry is about."""
+    quote = await _sent(db_session, 100, document_type="quote")
+    quote_id = quote.id
+    taken = (await _sent(db_session, 5)).invoice_number
+    real = invoices.generate_invoice_number
+    numbers = iter([taken])
+
+    async def generate(*args):
+        return next(numbers, None) or await real(*args)
+
+    monkeypatch.setattr(invoices, "generate_invoice_number", generate)
+    invoice = await InvoiceService.convert_quote_to_invoice(db_session, quote_id)
+
+    assert invoice.invoice_number != taken
+    [newest, *_] = await list_events(db_session, quote_id)
+    assert (newest["type"], newest["detail"]["invoice_id"]) == ("converted", invoice.id)
 
 
 async def test_undoing_mark_paid_is_recorded(db_session):

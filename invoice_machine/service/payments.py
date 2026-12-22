@@ -16,12 +16,20 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from invoice_machine.database import Invoice, Payment
-from invoice_machine.service.common import OWED_STATUSES, quantize_money
-from invoice_machine.service.events import PAYMENT_DELETED, PAYMENT_RECORDED, record_event
+from invoice_machine.service.common import OWED_STATUSES, lock_invoice, quantize_money
+from invoice_machine.service.events import (
+    PAYMENT_DELETED,
+    PAYMENT_RECORDED,
+    record_event,
+    record_status_change,
+)
 from invoice_machine.service.reminders import business_today
 from invoice_machine.utils import utc_now
 
 _UNPAYABLE_STATUSES = ("cancelled",)
+
+# The method on the synthetic payment that "Mark as paid" writes for the balance.
+MARKED_PAID_METHOD = "system_mark_paid"
 
 # A quote is not a bill: the PDF never prints a balance or pay link for one and
 # the UI hides the payments panel, so the service layer must refuse money
@@ -47,17 +55,65 @@ def paid_at_for(day: date) -> datetime:
     return datetime.combine(day, time(12), tzinfo=UTC)
 
 
-async def record_payment_event(session: AsyncSession, event_type: str, payment: Payment) -> None:
-    """Log a payment being recorded or deleted on its invoice's history."""
+async def record_payment_event(
+    session: AsyncSession,
+    event_type: str,
+    payment: Payment,
+    *,
+    amount: Decimal | None = None,
+    remaining: Decimal | None = None,
+) -> None:
+    """Log a payment being recorded or deleted on its invoice's history.
+
+    ``amount`` and ``remaining`` are for a payment deleted in part: what went, and what
+    is left of it.
+    """
     await record_event(
         session,
         payment.invoice_id,
         event_type,
-        amount=quantize_money(payment.amount),
+        amount=quantize_money(payment.amount) if amount is None else amount,
         currency_code=payment.currency_code,
         payment_date=payment.payment_date,
         method=payment.method,
+        remaining=remaining,
     )
+
+
+async def marked_paid_rows(session: AsyncSession, invoice: Invoice) -> list[Payment]:
+    """The synthetic mark-paid payments, newest first."""
+    rows = await session.execute(
+        select(Payment)
+        .where(Payment.invoice_id == invoice.id, Payment.method == MARKED_PAID_METHOD)
+        .order_by(Payment.id.desc())
+    )
+    return list(rows.scalars())
+
+
+async def lower_marked_paid_rows(session: AsyncSession, invoice: Invoice) -> None:
+    """Shrink mark-paid rows until the payments fit the total; real ones are never touched.
+
+    A mark-paid row means "settled in full", so money above the total was never
+    received: either the total was lowered, or the real payment turned up afterwards.
+    Each cut is logged, because a client who really paid twice shows up nowhere else.
+    """
+    excess = quantize_money(invoice.amount_paid or 0) - quantize_money(invoice.total or 0)
+    if excess <= 0:
+        return
+    for payment in await marked_paid_rows(session, invoice):
+        cut = min(excess, quantize_money(payment.amount))
+        remaining = quantize_money(payment.amount) - cut
+        await record_payment_event(
+            session, PAYMENT_DELETED, payment, amount=cut, remaining=remaining or None
+        )
+        if remaining:
+            payment.amount = remaining
+        else:
+            await session.execute(delete(Payment).where(Payment.id == payment.id))
+        excess -= cut
+        if excess <= 0:
+            break
+    await session.flush()
 
 
 async def recalculate_invoice_payments(session: AsyncSession, invoice: Invoice) -> Invoice:
@@ -212,13 +268,21 @@ class PaymentService:
             idempotency_key = idempotency_key.strip()
             if not idempotency_key:
                 raise ValueError("idempotency_key must not be blank")
+
+        # Locked before anything is decided: an edit raising the total at the same moment
+        # would leave the invoice "paid" with a balance nobody chases, and a retry sent
+        # alongside the first call would be refused instead of returning its payment.
+        invoice = await session.get(Invoice, invoice_id)
+        if invoice is not None:
+            await lock_invoice(session, invoice)
+
+        if idempotency_key is not None:
             existing = await PaymentService._find_by_idempotency_key(session, idempotency_key)
             if existing is not None:
                 if existing.invoice_id != invoice_id:
                     raise ValueError("idempotency_key was already used for another invoice")
                 return existing
 
-        invoice = await session.get(Invoice, invoice_id)
         if invoice is None or invoice.deleted_at is not None:
             return None
 
@@ -273,15 +337,25 @@ class PaymentService:
                 return existing
             raise
 
+        if provider and invoice.status == "draft":
+            # The client paid it, so they have it, although the owner put it back to
+            # draft. Money on a draft counts as received in no report.
+            invoice.status = "sent"
+            await record_status_change(session, invoice_id, "draft", "sent")
+
         await recalculate_invoice_payments(session, invoice)
-        # Re-check against the freshly summed payments: two requests can pass
-        # the amount_due pre-check above before either has committed.
+        # Re-check against the freshly summed payments: the pre-check above trusts the
+        # amount_paid cached on the invoice.
         if not allow_overpayment and invoice.amount_paid > quantize_money(invoice.total or 0):
             await session.rollback()
             raise ValueError(
                 "Payment exceeds the outstanding balance; another payment was recorded"
             )
         await record_payment_event(session, PAYMENT_RECORDED, payment)
+        if provider:
+            # The payment an earlier "Mark as paid" stood in for: keep one of the two.
+            await lower_marked_paid_rows(session, invoice)
+            await recalculate_invoice_payments(session, invoice)
         await session.commit()
         await session.refresh(payment)
         return payment
