@@ -3,11 +3,14 @@
 import base64
 import os
 import tempfile
+from collections.abc import Sequence
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 from weasyprint import HTML
@@ -19,6 +22,7 @@ from invoice_machine.service.common import format_currency, format_quantity
 from invoice_machine.utils import (
     confined_file,
     detect_image_type,
+    ensure_utc,
     sanitize_filename_component,
     utc_now,
 )
@@ -154,11 +158,61 @@ def _payment_instructions(invoice: Invoice, business: BusinessProfile) -> tuple[
     return payment_instructions, show_payment_section
 
 
+def _paid_date(invoice: Invoice, business: BusinessProfile) -> date | None:
+    """The day the invoice was settled, on the business's calendar rather than UTC's."""
+    paid_at = ensure_utc(invoice.paid_at)
+    if paid_at is None:
+        return None
+    try:
+        return paid_at.astimezone(ZoneInfo(business.business_timezone or "UTC")).date()
+    except (ZoneInfoNotFoundError, ValueError):
+        return paid_at.date()
+
+
+def render_invoice_html(
+    business: BusinessProfile,
+    invoice: Invoice,
+    items: Sequence[InvoiceItem],
+    logo_data_uri: str | None = None,
+) -> str:
+    """Fill the document template. Needs no database, so a render can be checked alone."""
+    is_quote = invoice.document_type == "quote"
+    is_cancelled = invoice.status == "cancelled"
+    amount_paid = invoice.amount_paid or Decimal("0.00")
+    amount_due = invoice.amount_due
+    # Only a bill with something still owed may invite payment: a quote is not a
+    # bill, and a client who pays a cancelled or settled one has to be refunded.
+    is_payable = not is_quote and not is_cancelled and amount_due > 0
+
+    payment_instructions, show_payment_section = _payment_instructions(invoice, business)
+
+    # Drafts carry no marker: the email flow renders the PDF while the invoice is
+    # still a draft, so a badge here would go out on every first send.
+    return env.get_template("template.html").render(
+        business=business,
+        invoice=invoice,
+        items=items,
+        logo_data_uri=logo_data_uri,
+        format_money=format_currency,
+        has_hours=any(getattr(item, "unit_type", "qty") == "hours" for item in items),
+        is_quote=is_quote,
+        is_cancelled=is_cancelled,
+        is_settled=not is_quote
+        and amount_due <= 0
+        and (amount_paid > 0 or invoice.status == "paid"),
+        paid_date=_paid_date(invoice, business) if invoice.status == "paid" else None,
+        payment_instructions=(
+            payment_instructions if is_payable and show_payment_section else None
+        ),
+        payment_link_url=invoice.payment_link_url if is_payable else None,
+        amount_paid=amount_paid,
+        amount_due=amount_due,
+    )
+
+
 async def generate_pdf(session: AsyncSession, invoice: Invoice) -> str:
     """Render the invoice PDF and return its path relative to the data directory."""
     business = await BusinessProfile.get_or_create(session)
-
-    from sqlalchemy import select
 
     result = await session.execute(
         select(InvoiceItem)
@@ -167,28 +221,8 @@ async def generate_pdf(session: AsyncSession, invoice: Invoice) -> str:
     )
     items = result.scalars().all()
 
-    has_hours = any(getattr(item, "unit_type", "qty") == "hours" for item in items)
-
-    payment_instructions, show_payment_section = _payment_instructions(invoice, business)
-
-    template = env.get_template("template.html")
-
     logo_data_uri = await run_in_threadpool(get_logo_data_uri, business)
-
-    html = template.render(
-        business=business,
-        invoice=invoice,
-        items=items,
-        logo_data_uri=logo_data_uri,
-        format_money=format_currency,
-        has_hours=has_hours,
-        show_payment_instructions=show_payment_section,
-        payment_instructions=payment_instructions,
-        # A quote is not a bill: never invite payment or show a balance on one.
-        payment_link_url=(invoice.payment_link_url if invoice.document_type != "quote" else None),
-        amount_paid=invoice.amount_paid or Decimal("0.00"),
-        amount_due=invoice.amount_due,
-    )
+    html = render_invoice_html(business, invoice, items, logo_data_uri)
 
     pdf_filename = invoice_pdf_filename(invoice)
     pdf_path = settings.pdf_dir / pdf_filename
@@ -210,29 +244,39 @@ async def store_invoice_pdf(session: AsyncSession, invoice: Invoice, *, force: b
     Every caller (REST, MCP, the email flow) must go through this so the
     freshness bookkeeping stays consistent.
 
-    ``updated_at`` is pinned to its current value via an explicit Core UPDATE.
+    ``updated_at`` is pinned to its stored value via an explicit Core UPDATE.
     The column's ``onupdate`` default would otherwise stamp it at flush time —
     always a hair *later* than the ``pdf_generated_at`` written in the same
     statement — leaving the invoice permanently "stale" and re-rendering the PDF
     on every single fetch.
     """
+    # The document also prints the profile: a client must never be sent the old
+    # bank details because only the invoice was checked. Loaded before the stamp
+    # is taken, since creating a missing profile gives it a fresh updated_at.
+    business = await BusinessProfile.get_or_create(session)
+    profile_updated_at = ensure_utc(business.updated_at)
+    rendered_at = ensure_utc(invoice.pdf_generated_at)
     if (
         not force
         and invoice.pdf_path
         and not invoice.needs_pdf_regeneration
+        and not (profile_updated_at and rendered_at and profile_updated_at > rendered_at)
         and _stored_pdf_exists(invoice.pdf_path)
     ):
         return invoice.pdf_path
 
-    pdf_path = await generate_pdf(session, invoice)
+    # Before the render, so an edit made while it runs still counts as newer.
     generated_at = utc_now()
+    pdf_path = await generate_pdf(session, invoice)
     await session.execute(
         update(Invoice)
         .where(Invoice.id == invoice.id)
         .values(
             pdf_path=pdf_path,
             pdf_generated_at=generated_at,
-            updated_at=invoice.updated_at,
+            # The column, not the loaded value: an edit committed during the
+            # render has moved it, and must leave this PDF stale.
+            updated_at=Invoice.updated_at,
         )
     )
     await session.commit()

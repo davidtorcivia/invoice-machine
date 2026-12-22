@@ -2,7 +2,7 @@
 
 import base64
 import tempfile
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -10,12 +10,17 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from invoice_machine.database import BusinessProfile, Invoice, InvoiceItem
+from invoice_machine.utils import utc_now
 
 try:
+    from weasyprint import HTML
+    from weasyprint.formatting_structure.boxes import TextBox
+
     from invoice_machine.pdf.generator import (
         _generate_pdf_sync,
         generate_pdf,
         get_logo_data_uri,
+        render_invoice_html,
         strftime_filter,
         zfill_filter,
     )
@@ -461,6 +466,56 @@ class TestStoreInvoicePDF:
         await store_invoice_pdf(db_session, invoice_with_items)
         assert len(fake_renderer.renders) == 2
 
+    @pytest.mark.asyncio
+    async def test_profile_change_invalidates_the_pdf(
+        self, db_session, invoice_with_client, business_profile, fake_renderer
+    ):
+        """New bank details must reach the next download or email, once."""
+        from invoice_machine.pdf.generator import store_invoice_pdf
+
+        await store_invoice_pdf(db_session, invoice_with_client)
+
+        business_profile.default_payment_instructions = "Wire to the new bank"
+        await db_session.commit()
+
+        await store_invoice_pdf(db_session, invoice_with_client)
+        await store_invoice_pdf(db_session, invoice_with_client)
+        assert len(fake_renderer.renders) == 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("model", [Invoice, BusinessProfile])
+    async def test_edit_during_the_render_leaves_the_pdf_stale(
+        self,
+        model,
+        db_session,
+        session_maker,
+        invoice_with_client,
+        business_profile,
+        fake_renderer,
+        monkeypatch,
+    ):
+        """The PDF shows the old values, so it must not be stamped as newer than the edit."""
+        from sqlalchemy import update
+
+        from invoice_machine.pdf import generator
+
+        fake_generate = generator.generate_pdf
+
+        async def edited_while_rendering(session, invoice):
+            async with session_maker() as other:
+                await other.execute(update(model).values(updated_at=utc_now()))
+                await other.commit()
+            return await fake_generate(session, invoice)
+
+        monkeypatch.setattr(generator, "generate_pdf", edited_while_rendering)
+        await generator.store_invoice_pdf(db_session, invoice_with_client)
+
+        monkeypatch.setattr(generator, "generate_pdf", fake_generate)
+        async with session_maker() as fresh:
+            invoice = await fresh.get(Invoice, invoice_with_client.id)
+            await generator.store_invoice_pdf(fresh, invoice)
+        assert len(fake_renderer.renders) == 2
+
     def test_filenames_are_unique_across_punctuation_variants(self):
         """ "INV.001" and "INV001" must not share a PDF file.
 
@@ -550,3 +605,189 @@ class TestRenderResourceFetching:
         assert any(local_png.as_uri() in m for m in refused)
         assert any("http://127.0.0.1:9/x.png" in m for m in refused)
         assert not any("data:" in r.getMessage() for r in caplog.records)
+
+
+def _document_html(*, items=None, business=None, **fields) -> str:
+    """Render the real template for an unsaved invoice."""
+    profile = BusinessProfile(
+        name="Vale Studio",
+        email="hello@vale.example",
+        default_payment_instructions="Wire to First Bank",
+        **(business or {}),
+    )
+    values = {
+        "invoice_number": "20260105-1",
+        "document_type": "invoice",
+        "status": "sent",
+        "client_name": "Dana Reyes",
+        "issue_date": date(2026, 1, 5),
+        "due_date": date(2026, 2, 4),
+        "currency_code": "USD",
+        "subtotal": Decimal("2000.00"),
+        "total": Decimal("2000.00"),
+        "amount_paid": Decimal("0.00"),
+        "show_payment_instructions": 1,
+        "payment_link_url": "https://pay.example/abc",
+        **fields,
+    }
+    lines = items or [("Website design", Decimal("2000.00"))]
+    return render_invoice_html(
+        profile,
+        Invoice(**values),
+        [
+            InvoiceItem(
+                description=text, quantity=1, unit_type="qty", unit_price=price, total=price
+            )
+            for text, price in lines
+        ],
+    )
+
+
+def _lay_out(html: str) -> list:
+    """The laid-out pages. Positions are the point: hidden text is still in the PDF."""
+    return [page._page_box for page in HTML(string=html).render().pages]
+
+
+def _text_boxes(box) -> list:
+    return [b for b in box.descendants() if isinstance(b, TextBox) and b.text.strip()]
+
+
+def _text(html: str) -> str:
+    """The document's text as a reader sees it, in order, whitespace collapsed."""
+    return " ".join(" ".join(b.text for page in _lay_out(html) for b in _text_boxes(page)).split())
+
+
+class TestDocumentLayout:
+    """What the client can read on the page."""
+
+    @pytest.mark.parametrize("lines", [10, 12, 15, 17, 60])
+    def test_footer_never_covers_content(self, lines):
+        """Item 17, the totals and the bank details used to print under the footer."""
+        html = _document_html(
+            items=[(f"Reel-{n}", Decimal("100.00")) for n in range(1, lines + 1)],
+            notes="Net-thirty",
+        )
+        visible = []
+        for page in _lay_out(html):
+            footer = next(
+                b for b in page.descendants() if b.element is not None and "footer" in _classes(b)
+            )
+            in_footer = {id(b) for b in _text_boxes(footer)}
+            assert in_footer, "the footer repeats on every page"
+            for box in _text_boxes(page):
+                if id(box) in in_footer or box.text.startswith(("Page", "20260105-1")):
+                    continue
+                assert box.position_y + box.height <= footer.position_y, box.text
+                visible.append(box.text)
+
+        for expected in ["Reel-17", "Reel-60"] if lines == 60 else [f"Reel-{lines}"]:
+            assert expected in visible
+        assert "Wire to First Bank" in visible
+        assert "Net-thirty" in visible
+
+    def test_page_numbers_and_table_header_on_multi_page_documents_only(self):
+        assert "Page 1" not in _text(_document_html())
+
+        pages = _lay_out(
+            _document_html(items=[(f"Reel {n}", Decimal("100.00")) for n in range(60)])
+        )
+        texts = [[b.text for b in _text_boxes(page)] for page in pages]
+        assert len(pages) == 3
+        for number, text in enumerate(texts, start=1):
+            assert f"Page {number} of 3" in "".join(text)
+            assert any(t.lower() == "description" for t in text)
+
+    def test_long_words_and_amounts_stay_on_the_page(self):
+        """An unbroken URL used to push every amount past the paper's edge."""
+        html = _document_html(
+            items=[
+                ("https://example.com/" + "a" * 180, Decimal("100.00")),
+                ("Hours", Decimal("12345678.90")),
+            ],
+            currency_code="EUR",
+            client_reference="PO-" + "7" * 90,
+            client_business="N" * 200,
+        )
+        (page,) = _lay_out(html)
+        right_edge = page.width + page.margin_left
+        for box in _text_boxes(page):
+            assert box.position_x + box.width <= right_edge + 1, box.text
+        # Whole in one text box, so the currency did not wrap onto its own line.
+        assert "12,345,678.90 EUR" in [box.text for box in _text_boxes(page)]
+
+    def test_long_description_renders_quickly(self):
+        """overflow-wrap: anywhere took over 20 seconds on three of these."""
+        import time
+
+        started = time.perf_counter()
+        _lay_out(_document_html(items=[("Detailed consulting. " * 95, Decimal("1.00"))] * 3))
+        assert time.perf_counter() - started < 10
+
+
+def _classes(box) -> list[str]:
+    return (box.element.get("class") or "").split()
+
+
+class TestDocumentState:
+    """The large figure is what is owed now, and only a payable bill asks for money."""
+
+    INVITATIONS = ("Wire to First Bank", "Pay this invoice online")
+
+    def test_unpaid_invoice(self):
+        text = _text(_document_html())
+        assert "Total Due $2,000.00" in text
+        assert all(invitation in text for invitation in self.INVITATIONS)
+
+    def test_part_paid_invoice_leads_with_the_balance(self):
+        text = _text(_document_html(amount_paid=Decimal("800.00")))
+        assert "Total $2,000.00 Paid \u2212$800.00 Balance Due $1,200.00" in text
+        assert "Total Due" not in text
+        assert all(invitation in text for invitation in self.INVITATIONS)
+
+    def test_paid_invoice_says_when_and_asks_for_nothing(self):
+        text = _text(
+            _document_html(
+                status="paid",
+                amount_paid=Decimal("2000.00"),
+                # The evening of the 19th in New York is already the 20th in UTC.
+                paid_at=datetime(2026, 1, 20, 1, 30, tzinfo=UTC),
+                business={"business_timezone": "America/New_York"},
+            )
+        )
+        assert "Balance Due $0.00 Paid in full on January 19, 2026" in text
+        assert not any(invitation in text for invitation in self.INVITATIONS)
+
+    def test_cancelled_invoice_is_marked_and_asks_for_nothing(self):
+        text = _text(_document_html(status="cancelled", amount_paid=Decimal("50.00")))
+        assert "cancelled" in text.split("Dana Reyes")[0].lower()
+        assert "This invoice was cancelled. No payment is due. $50.00 was received." in text
+        assert " Due $" not in text
+        assert not any(invitation in text for invitation in self.INVITATIONS)
+
+    def test_quote_is_not_a_bill(self):
+        text = _text(_document_html(document_type="quote"))
+        assert "Quote Total $2,000.00" in text
+        assert "Total Due" not in text
+        assert not any(invitation in text for invitation in self.INVITATIONS)
+
+    def test_draft_is_not_marked(self):
+        """The first email renders while the invoice is still a draft."""
+        assert _text(_document_html(status="draft")) == _text(_document_html(status="sent"))
+
+    @pytest.mark.parametrize("rate", ["8.875", "8.25"])
+    def test_tax_rate_prints_exactly(self, rate):
+        text = _text(
+            _document_html(
+                tax_enabled=1,
+                tax_name="Sales Tax",
+                tax_rate=Decimal(rate),
+                tax_amount=Decimal("177.50"),
+                total=Decimal("2177.50"),
+            )
+        )
+        assert f"Subtotal $2,000.00 Sales Tax ({rate}%) $177.50 Total Due $2,177.50" in text
+
+    def test_seller_country_and_partial_address(self):
+        """The postal code used to vanish along with an empty city."""
+        text = _text(_document_html(business={"postal_code": "10115", "country": "Germany"}))
+        assert "10115 Germany" in text

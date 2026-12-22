@@ -42,6 +42,9 @@ RUN pip install --no-cache-dir uv==0.6.8 \
 FROM python:3.14-slim-bookworm AS runtime
 
 # Runtime-only libraries for WeasyPrint + gosu for privilege drop.
+# The fonts are what PDFs are set in: Inter for the design, DejaVu for Arabic,
+# Hebrew and monospace, WenQuanYi for Chinese, Japanese and Korean, plus emoji.
+# A script with no font here prints as empty boxes on the client's invoice.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libcairo2 \
     libpango-1.0-0 \
@@ -49,6 +52,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libgdk-pixbuf-2.0-0 \
     libharfbuzz-subset0 \
     shared-mime-info \
+    fonts-inter \
+    fonts-dejavu-core \
+    fonts-wqy-zenhei \
+    fonts-noto-color-emoji \
     ca-certificates \
     gosu \
     && rm -rf /var/lib/apt/lists/*
