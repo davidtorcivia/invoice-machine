@@ -551,6 +551,111 @@ check(
   String(modal),
 );
 
+// ------------------------------------------------------- lists and navigation
+
+/** Real key events: a synthetic one does not activate the focused control. */
+async function press(key, code, keyCode) {
+  const event = { key, code, windowsVirtualKeyCode: keyCode, text: key === 'Enter' ? '\r' : undefined };
+  await send('Input.dispatchKeyEvent', { type: 'keyDown', ...event }, sessionId);
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', ...event }, sessionId);
+  await sleep(500);
+}
+
+const pickStatus = `(value) => {
+  const select = document.querySelector('#status-filter');
+  select.value = value;
+  select.dispatchEvent(new Event('change', { bubbles: true }));
+}`;
+
+// A slow response to an earlier filter must not replace the newer one's rows.
+await goto('/invoices');
+const staleList = await evaluate(`(async () => {
+  const realFetch = window.fetch;
+  window.fetch = async (url, init) => {
+    if (String(url).includes('status=sent')) await new Promise((r) => setTimeout(r, 1200));
+    return realFetch(url, init);
+  };
+  const pick = ${pickStatus};
+  pick('sent');
+  await new Promise((r) => setTimeout(r, 100));
+  pick('cancelled');
+  await new Promise((r) => setTimeout(r, 2200));
+  return location.search + ' ' + document.querySelectorAll('tbody tr').length + ' rows';
+})()`);
+drainEvents();
+check('a slow earlier filter is ignored', staleList === '?status=cancelled 0 rows', String(staleList));
+
+const cleared = await evaluate(`(async () => {
+  document.querySelector('.sidebar a[href="/invoices"]').click();
+  await new Promise((r) => setTimeout(r, 1200));
+  return document.querySelector('#status-filter').value + location.search;
+})()`);
+drainEvents();
+check('the sidebar link clears the filters', cleared === '', String(cleared));
+
+const failedLoad = await evaluate(`(async () => {
+  window.fetch = async () => new Response('{"detail":"boom"}', {
+    status: 500, headers: { 'Content-Type': 'application/json' },
+  });
+  (${pickStatus})('draft');
+  await new Promise((r) => setTimeout(r, 800));
+  return document.querySelector('.page-content').innerText;
+})()`);
+drainEvents();
+check(
+  'a failed load offers a retry, not an empty account',
+  /Retry/.test(failedLoad) && !/Create your first|No invoices/.test(failedLoad),
+);
+
+// Enter on a card's Delete button used to bubble and open the client instead.
+await goto('/clients');
+await evaluate(`document.querySelector('.client-card button[title="Delete"]').focus()`);
+await press('Enter', 'Enter', 13);
+drainEvents();
+check(
+  'Enter on a client card Delete button asks to confirm',
+  (await evaluate(`location.pathname + !!document.querySelector('[role=dialog]')`)) === '/clientstrue',
+);
+
+// Unstyled buttons must take the theme's text colour, not the browser's black.
+await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] }, sessionId);
+const buttonColor = await evaluate(`(() => {
+  const button = document.body.appendChild(document.createElement('button'));
+  const same = getComputedStyle(button).color === getComputedStyle(document.body).color;
+  button.remove();
+  return same;
+})()`);
+check('buttons follow the dark theme text colour', buttonColor === true);
+await send('Emulation.setEmulatedMedia', { features: [] }, sessionId);
+
+// 768px is still the full-screen menu.
+await send(
+  'Emulation.setDeviceMetricsOverride',
+  { width: 768, height: 1024, deviceScaleFactor: 1, mobile: false },
+  sessionId,
+);
+await goto('/dashboard');
+const menuOpen = `document.querySelector('.sidebar').classList.contains('open')`;
+const openMenu = `document.querySelector('.mobile-menu').click()`;
+check(
+  'closed mobile menu takes no tab stops',
+  (await evaluate(`getComputedStyle(document.querySelector('.sidebar')).visibility`)) === 'hidden',
+);
+await evaluate(openMenu);
+await sleep(500);
+check('opening the menu moves focus into it', await evaluate(`${menuOpen} && document.querySelector('.sidebar').contains(document.activeElement)`));
+await press('Escape', 'Escape', 27);
+check('Escape closes the mobile menu', (await evaluate(menuOpen)) === false);
+await evaluate(openMenu);
+await evaluate(`document.querySelector('.sidebar a[href="/clients"]').click()`);
+await sleep(1200);
+drainEvents();
+check(
+  'choosing a page closes the mobile menu',
+  (await evaluate(`location.pathname + ${menuOpen}`)) === '/clientsfalse',
+);
+await send('Emulation.clearDeviceMetricsOverride', {}, sessionId);
+
 drainEvents();
 console.log('');
 if (problems.length) {

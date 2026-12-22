@@ -8,6 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+    "test:unit": "node --test tests/lists.test.mjs",
     "test:smoke": "node tests/smoke.mjs"
   },
   "devDependencies": {
