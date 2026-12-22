@@ -310,3 +310,23 @@ def test_helpers_survive_extreme_stored_values():
     assert item["quantity"] == "1.500" and warnings == []
     assert _clamped(3.7, (1, 31), "Day", warnings) == 3
     assert warnings == ["Day was '3.7'; 3 was used."]
+
+
+@pytest.mark.asyncio
+async def test_bundle_is_assembled_off_the_event_loop(db_session: AsyncSession, monkeypatch):
+    """Over a second of pure Python at scale, which froze every other request."""
+    import threading
+
+    from invoice_machine.service import books_machine
+
+    assembled_on = []
+    original = books_machine._assemble_bundle
+
+    def record(*rows):
+        assembled_on.append(threading.current_thread())
+        return original(*rows)
+
+    monkeypatch.setattr(books_machine, "_assemble_bundle", record)
+    await books_machine.build_books_machine_bundle(db_session)
+
+    assert assembled_on and assembled_on[0] is not threading.main_thread()
