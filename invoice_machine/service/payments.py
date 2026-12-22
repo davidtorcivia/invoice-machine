@@ -217,6 +217,10 @@ class PaymentService:
             )
 
         payment_amount = _coerce_amount(amount)
+        if payment_date is None:
+            from invoice_machine.service.reminders import business_today
+
+            payment_date = await business_today(session)
 
         if not allow_overpayment:
             outstanding = invoice.amount_due
@@ -237,7 +241,7 @@ class PaymentService:
             amount=payment_amount,
             # Snapshot the invoice currency; payments are never cross-currency.
             currency_code=invoice.currency_code,
-            payment_date=payment_date or utc_now().date(),
+            payment_date=payment_date,
             method=method,
             reference=reference,
             notes=notes,
