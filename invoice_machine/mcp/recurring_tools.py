@@ -15,7 +15,7 @@ from invoice_machine.service.recurring import RecurringService
 from .annotations import ADDITIVE, DESTRUCTIVE, OUTWARD, READ_ONLY, UPDATE
 from .confirmations import Confirmation, confirmed, ensure_confirmed
 from .context import get_session, mcp
-from .schemas import RecurringScheduleOut
+from .schemas import LineItemIn, RecurringScheduleOut, plain_items
 
 
 @mcp.tool(annotations=READ_ONLY)
@@ -51,11 +51,11 @@ async def create_recurring_schedule(
     client_id: int,
     name: str,
     frequency: str,
-    items: list,
-    schedule_day: int = 1,
+    items: list[LineItemIn],
+    schedule_day: int | None = None,
     schedule_month: int | None = None,
-    quarter_month: int = 1,
-    currency_code: str = "USD",
+    quarter_month: int | None = None,
+    currency_code: str | None = None,
     payment_terms_days: int = 30,
     notes: str | None = None,
     use_default_notes: bool = False,
@@ -75,15 +75,22 @@ async def create_recurring_schedule(
     Args:
         name: Schedule name (e.g., "Monthly Retainer", "Quarterly Hosting")
         frequency: One of: daily, weekly, monthly, quarterly, yearly
-        items: Line items: [{description, quantity, unit_price, unit_type}]
+        items: Line items; description and unit_price are required
         schedule_day: Day of month (1-31) for monthly/quarterly/yearly,
-                      or day of week (0=Mon, 6=Sun) for weekly
+                      or day of week (0=Mon, 6=Sun) for weekly. Sets every date
+                      after the first (default: same day as next_invoice_date,
+                      else the 1st)
         schedule_month: Calendar month (1-12) for yearly schedules
         quarter_month: Which month within each quarter (1-3) for quarterly schedules
+        currency_code: 3-letter code (default: the client's preferred currency, then
+                       the business default)
         use_default_notes: Use the business profile's default notes instead of `notes`
         next_invoice_date: First invoice date (ISO format, defaults to next scheduled date)
         selected_payment_methods: Payment method IDs to show on generated invoices
         auto_email_enabled: Email each generated invoice to the client automatically
+        email_subject_template: Overrides the default email subject; takes the same
+                                placeholders, e.g. {invoice_number}, {client_name}
+        email_body_template: Overrides the default email body, same placeholders
         tax_enabled: Override tax setting (None = use client/global default)
     """
 
@@ -106,7 +113,7 @@ async def create_recurring_schedule(
             payment_terms_days=payment_terms_days,
             notes=notes,
             use_default_notes=int(use_default_notes),
-            line_items=items,
+            line_items=plain_items(items),
             show_payment_instructions=int(show_payment_instructions),
             selected_payment_methods=selected_payment_methods,
             auto_email_enabled=int(auto_email_enabled),
@@ -133,7 +140,7 @@ async def update_recurring_schedule(
     payment_terms_days: int | None = None,
     notes: str | None = None,
     use_default_notes: bool | None = None,
-    items: list | None = None,
+    items: list[LineItemIn] | None = None,
     next_invoice_date: str | None = None,
     show_payment_instructions: bool | None = None,
     selected_payment_methods: list[str] | None = None,
@@ -147,13 +154,16 @@ async def update_recurring_schedule(
     """
     Update a recurring schedule. Only provide the fields you want to change.
 
+    Changing only the day or month moves the next invoice within its own period, so
+    nothing is billed twice or skipped. Check next_invoice_date in the result.
+
     Args:
         frequency: One of: daily, weekly, monthly, quarterly, yearly
         schedule_day: Day of month (1-31), or day of week (0=Mon, 6=Sun) for weekly
         schedule_month: Calendar month (1-12) for yearly schedules
         quarter_month: Which month within each quarter (1-3) for quarterly schedules
         use_default_notes: Use the business profile's default notes instead of `notes`
-        items: Line items: [{description, quantity, unit_price, unit_type}]
+        items: Replacement line items; description and unit_price are required
         next_invoice_date: Next invoice date (ISO format)
         selected_payment_methods: Payment method IDs to show on generated invoices
         auto_email_enabled: Email each generated invoice to the client automatically
@@ -180,7 +190,7 @@ async def update_recurring_schedule(
         if use_default_notes is not None:
             updates["use_default_notes"] = int(use_default_notes)
         if items is not None:
-            updates["line_items"] = items
+            updates["line_items"] = plain_items(items)
         if next_invoice_date is not None:
             updates["next_invoice_date"] = date.fromisoformat(next_invoice_date)
         if show_payment_instructions is not None:
@@ -232,15 +242,15 @@ async def _confirm_trigger(
     schedule_id: int,
     ctx: Context,
 ) -> Confirmation | Elicit[Confirmation]:
-    """Ask before an off-cycle run, since it also moves the next due date."""
+    """Ask before an off-cycle run, since it bills the client and may email them."""
     async with get_session() as session:
         schedule = await RecurringService.get_schedule(session, schedule_id)
         label = getattr(schedule, "name", None) or f"schedule {schedule_id}"
 
     return confirmed(
         ctx,
-        f"Trigger {label} now? This creates an invoice immediately and advances "
-        "the next scheduled date.",
+        f"Trigger {label} now? This creates an invoice immediately, and emails it if "
+        "the schedule is set to.",
     )
 
 
@@ -252,7 +262,8 @@ async def trigger_recurring_schedule(
     """
     Manually trigger a recurring schedule to create an invoice now.
 
-    This creates an invoice immediately and updates the next scheduled date.
+    This creates an invoice immediately, and emails it if auto_email_enabled is set.
+    The next scheduled date only moves when that date is already due.
     Asks the user to confirm first, where the client supports it.
     """
     ensure_confirmed(confirmation, "Triggering this schedule")

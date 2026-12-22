@@ -404,3 +404,162 @@ async def test_download_pdf_returns_embedded_pdf(mcp_db, monkeypatch, tmp_path):
 
     with pytest.raises(ToolError, match="Invoice 99999 not found"):
         await document_tools.download_pdf(99999)
+
+
+async def _call(name: str, arguments: dict):
+    """Call a tool the way a model does, so argument validation runs."""
+    from mcp.client import Client
+
+    from invoice_machine.mcp.server import mcp
+
+    async with Client(mcp) as mcp_client:
+        return await mcp_client.call_tool(name, arguments)
+
+
+@pytest.mark.asyncio
+async def test_omitted_currency_follows_client_then_business(mcp_db):
+    await profile_tools.update_business_profile(default_currency_code="GBP")
+    items = [{"description": "Design", "unit_price": 1000}]
+    moreau = await client_tools.create_client(name="Moreau", preferred_currency="eur")
+    assert moreau["preferred_currency"] == "EUR"
+
+    async def billed_in(**fields):
+        return (await invoice_tools.create_invoice(items=items, **fields))["currency_code"]
+
+    assert await billed_in(client_id=moreau["id"]) == "EUR"
+    assert await billed_in() == "GBP"
+    assert await billed_in(client_id=moreau["id"], currency_code="usd") == "USD"
+
+    schedule = await recurring_tools.create_recurring_schedule(
+        client_id=moreau["id"], name="R", frequency="monthly", items=items
+    )
+    assert schedule["currency_code"] == "EUR"
+
+    cleared = await client_tools.update_client(moreau["id"], preferred_currency="")
+    assert cleared["preferred_currency"] is None
+    assert await billed_in(client_id=moreau["id"]) == "GBP"
+    with pytest.raises(ToolError, match="3-letter"):
+        await client_tools.update_client(moreau["id"], preferred_currency="US Dollars")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool", "extra"),
+    [
+        ("create_invoice", {}),
+        ("create_recurring_schedule", {"name": "R", "frequency": "monthly"}),
+        ("update_recurring_schedule", {}),
+    ],
+)
+async def test_misnamed_line_item_keys_are_refused(mcp_db, tool, extra):
+    """A model that sends `rate` must hear about it, not bill $0.00."""
+    client = await client_tools.create_client(name="Acme")
+    schedule = await recurring_tools.create_recurring_schedule(
+        client_id=client["id"],
+        name="Existing",
+        frequency="monthly",
+        items=[{"description": "x", "unit_price": 1}],
+    )
+    owner = {"schedule_id": schedule["id"]} if "update" in tool else {"client_id": client["id"]}
+
+    result = await _call(
+        tool, {**owner, **extra, "items": [{"description": "Consulting", "rate": 150}]}
+    )
+
+    assert result.is_error
+    assert "unit_price" in result.content[0].text
+    assert "rate" in result.content[0].text
+    assert await invoice_tools.list_invoices() == []
+
+
+@pytest.mark.asyncio
+async def test_line_item_schema_names_its_fields(mcp_db):
+    from mcp.client import Client
+
+    from invoice_machine.mcp.server import mcp
+
+    async with Client(mcp) as mcp_client:
+        tools = {tool.name: tool for tool in (await mcp_client.list_tools()).tools}
+
+    for name in ("create_invoice", "create_recurring_schedule", "update_recurring_schedule"):
+        line_item = tools[name].input_schema["$defs"]["LineItemIn"]
+        assert line_item["required"] == ["description", "unit_price"]
+        assert line_item["additionalProperties"] is False
+
+    created = await _call(
+        "create_invoice",
+        {"items": [{"description": "Work", "quantity": "1.5", "unit_price": "99.99"}]},
+    )
+    assert not created.is_error
+    assert created.structured_content["total"] == "149.99"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("get_invoice", {"invoice_id": 2**63}),
+        ("create_invoice", {"client_id": 2**63}),
+        ("create_invoice", {"items": [{"description": "x", "unit_price": 1e30}]}),
+        ("create_invoice", {"issue_date": "9999-12-31"}),
+        ("get_recurring_schedule", {"schedule_id": 2**63}),
+    ],
+)
+async def test_out_of_range_input_explains_itself(mcp_db, tool, arguments):
+    result = await _call(tool, arguments)
+    assert result.is_error
+    text = result.content[0].text
+    assert any(reason in text for reason in ("out of range", "too large", "too far")), text
+
+
+@pytest.mark.asyncio
+async def test_dates_default_to_the_business_day(mcp_db, monkeypatch):
+    """8pm on Dec 31 in New York is already 2027 in UTC."""
+    from datetime import UTC, datetime
+
+    import invoice_machine.database as db
+    from invoice_machine.database import BusinessProfile
+
+    async with db.async_session_maker() as session:
+        (await BusinessProfile.get_or_create(session)).business_timezone = "America/New_York"
+        await session.commit()
+
+    def now():
+        return datetime(2027, 1, 1, 1, 0, tzinfo=UTC)
+
+    for module in ("reminders", "invoices", "payments"):
+        monkeypatch.setattr(f"invoice_machine.service.{module}.utc_now", now)
+
+    items = [{"description": "Work", "unit_price": 100}]
+    invoice = await invoice_tools.create_invoice(items=items)
+    assert invoice["issue_date"] == "2026-12-31"
+    await invoice_tools.update_invoice(invoice["id"], status="sent")
+    paid = await payment_tools.record_payment(invoice["id"], 100, "new-years-eve")
+    assert paid["payment"]["payment_date"] == "2026-12-31"
+
+    quote = await invoice_tools.create_invoice(items=items, document_type="quote")
+    converted = await invoice_tools.convert_quote_to_invoice(quote["id"])
+    assert converted["invoice"]["issue_date"] == "2026-12-31"
+
+    assert (await payment_tools.get_aging_report())["as_of"] == "2026-12-31"
+    revenue = await analytics_tools.get_revenue_summary()
+    assert revenue["period"] == "2026-01-01 to 2026-12-31"
+
+
+@pytest.mark.asyncio
+async def test_invoice_activity(mcp_db):
+    import invoice_machine.database as db
+    from invoice_machine.service.events import EMAIL_FAILED, record_event
+
+    invoice = await invoice_tools.create_invoice(items=[{"description": "x", "unit_price": 1}])
+    async with db.async_session_maker() as session:
+        await record_event(session, invoice["id"], EMAIL_FAILED, error="connection refused")
+        await session.commit()
+
+    result = await _call("get_invoice_activity", {"invoice_id": invoice["id"]})
+    latest = result.structured_content["result"][0]
+    assert latest["type"] == "email_failed"
+    assert latest["detail"] == {"error": "connection refused"}
+
+    with pytest.raises(ToolError, match="Invoice 99999 not found"):
+        await invoice_tools.get_invoice_activity(99999)

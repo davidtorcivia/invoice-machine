@@ -8,6 +8,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from invoice_machine.presenters import serialize_client
 from invoice_machine.service.clients import ClientService
+from invoice_machine.service.common import normalize_currency_code
 
 from .annotations import ADDITIVE, ADDITIVE_IDEMPOTENT, DESTRUCTIVE, READ_ONLY, UPDATE
 from .context import get_session, mcp
@@ -53,6 +54,7 @@ async def create_client(
     phone: str | None = None,
     payment_terms_days: int = 30,
     notes: str | None = None,
+    preferred_currency: str | None = None,
     tax_enabled: int | None = None,
     tax_rate: float | None = None,
     tax_name: str | None = None,
@@ -63,6 +65,8 @@ async def create_client(
     At minimum, provide either name or business_name to identify the client.
 
     Args:
+        preferred_currency: 3-letter code new invoices for this client default to
+            (default: the business currency)
         tax_enabled: Per-client tax override (None = use global, 0 = disabled, 1 = enabled)
         tax_rate: Per-client tax rate override (e.g. 8.25 for 8.25%)
         tax_name: Per-client tax name override (e.g. "Sales Tax")
@@ -81,6 +85,7 @@ async def create_client(
             "phone": phone,
             "payment_terms_days": payment_terms_days,
             "notes": notes,
+            "preferred_currency": normalize_currency_code(preferred_currency),
             "tax_enabled": tax_enabled,
             "tax_name": tax_name,
         }
@@ -109,6 +114,7 @@ async def update_client(
     phone: str | None = None,
     payment_terms_days: int | None = None,
     notes: str | None = None,
+    preferred_currency: str | None = None,
     tax_enabled: int | None = None,
     tax_rate: float | None = None,
     tax_name: str | None = None,
@@ -117,6 +123,8 @@ async def update_client(
     Update client fields. Only provide the fields you want to change.
 
     Args:
+        preferred_currency: 3-letter code new invoices for this client default to
+            (default: the business currency; an empty string clears it)
         tax_enabled: Per-client tax override (None = use global, 0 = disabled, 1 = enabled)
         tax_rate: Per-client tax rate override (e.g. 8.25 for 8.25%)
         tax_name: Per-client tax name override (e.g. "Sales Tax")
@@ -143,6 +151,8 @@ async def update_client(
             if v is not None:
                 updates[k] = v
 
+        if preferred_currency is not None:
+            updates["preferred_currency"] = normalize_currency_code(preferred_currency)
         if tax_rate is not None:
             from decimal import Decimal
 

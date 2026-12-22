@@ -46,6 +46,7 @@ async def update_business_profile(
     ein: str | None = None,
     accent_color: str | None = None,
     default_payment_terms_days: int | None = None,
+    default_currency_code: str | None = None,
     default_notes: str | None = None,
     default_payment_instructions: str | None = None,
     theme_preference: str | None = None,
@@ -70,6 +71,8 @@ async def update_business_profile(
         ein: Tax ID / EIN
         accent_color: PDF accent color (hex format, e.g. #0891b2)
         default_payment_terms_days: Default payment terms (e.g. 30 for Net 30)
+        default_currency_code: 3-letter currency for clients without their own (e.g. "EUR").
+            Existing invoices and schedules keep the currency they have
         theme_preference: UI theme preference (system, light, dark)
         default_tax_rate: Default tax rate percentage (e.g. 8.25 for 8.25%)
         default_tax_name: Default tax name (e.g. "VAT", "Sales Tax", "GST")
