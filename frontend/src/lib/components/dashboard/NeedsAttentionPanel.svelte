@@ -2,6 +2,7 @@
   import { onDestroy, tick } from 'svelte';
   import { goto } from '$app/navigation';
   import { emailApi, invoicesApi } from '#lib/api.js';
+  import { announceSent } from '#lib/invoices/activity.js';
   import { formatCurrency, toast } from '#lib/stores.js';
   import ConfirmModal from '#lib/components/ConfirmModal.svelte';
   import Icon from '#lib/components/Icons.svelte';
@@ -24,6 +25,7 @@
 
   /** @type {Record<string, { label: string, badge: string }>} */
   const KINDS = {
+    payment_unrecorded: { label: 'Check payment', badge: 'badge-overdue' },
     email_failed: { label: 'Email failed', badge: 'badge-overdue' },
     quote_accepted: { label: 'Quote accepted', badge: 'badge-paid' },
     overdue: { label: 'Overdue', badge: 'badge-overdue' },
@@ -42,11 +44,11 @@
   let emailSender = $state(/** @type {any} */ (null));
   let actedOn = { id: 0, index: 0 };
 
-  /** @type {HTMLElement | undefined} */
-  let panel = $state();
   let left = false;
   onDestroy(() => (left = true));
 
+  /** @type {HTMLElement | undefined} */
+  let panel = $state();
 
   /** @param {AttentionItem} item */
   function actionLabel(item) {
@@ -121,11 +123,9 @@
         return;
       }
       if (item.action === 'send_reminder') {
-        await emailApi.sendReminder(item.invoice_id);
-        toast.success(`Reminder sent to ${item.recipient_email}`);
+        announceSent('Reminder sent', await emailApi.sendReminder(item.invoice_id), item.recipient_email);
       } else {
-        await emailApi.sendInvoice(item.invoice_id);
-        toast.success(`Emailed to ${item.recipient_email}`);
+        announceSent('Emailed', await emailApi.sendInvoice(item.invoice_id), item.recipient_email);
       }
     } catch (error) {
       toast.error(error.message || 'That did not work. Try again.');

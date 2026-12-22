@@ -1,6 +1,7 @@
 <script lang="ts">
   import Icon from '#lib/components/Icons.svelte';
   import { focusTrap } from '#lib/focusTrap.js';
+  import { refusedAddresses } from '#lib/invoices/activity.js';
   import { formatDate } from '#lib/stores.js';
 
   interface Props {
@@ -13,7 +14,7 @@
     emailRecipient?: string;
     emailSubject?: string;
     emailBody?: string;
-    /** The latest successful email of this document, if any is on record. */
+    /** The latest email of this document that went out or may have, from lastEmail(). */
     lastSent?: import('#lib/types.js').InvoiceEvent | null;
   }
 
@@ -57,7 +58,16 @@
           {#if lastSent}
             <p class="already-sent">
               <Icon name="info" size="sm" />
-              <span>Already sent to {lastSent.detail.recipient} on {formatDate(lastSent.created_at)}.</span>
+              {#if lastSent.type === 'emailed'}
+                <span>
+                  Already sent to {lastSent.detail.recipient} on {formatDate(lastSent.created_at)}.
+                  {#if refusedAddresses(lastSent.detail)}
+                    The mail server refused {refusedAddresses(lastSent.detail)}.
+                  {/if}
+                </span>
+              {:else}
+                <span>Last try on {formatDate(lastSent.created_at)}: {lastSent.detail.error}</span>
+              {/if}
             </p>
           {/if}
 

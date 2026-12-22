@@ -1,6 +1,7 @@
 <script>
   import { onDestroy } from 'svelte';
   import { emailApi, invoicesApi } from '#lib/api.js';
+  import { announceSent, lastEmail } from '#lib/invoices/activity.js';
   import { toast } from '#lib/stores.js';
   import SendInvoiceEmailModal from './SendInvoiceEmailModal.svelte';
 
@@ -39,7 +40,7 @@
         invoicesApi.events(id).catch(() => [])
       ]);
       if (seq !== openSeq) return;
-      lastSent = events.find((event) => event.type === 'emailed') || null;
+      lastSent = lastEmail(events);
       // The address the server itself would use, which may be newer than the invoice's copy.
       emailRecipient = preview.recipient_email || '';
       emailSubject = preview.subject;
@@ -70,16 +71,18 @@
     const id = targetId;
     emailSending = true;
     try {
-      await emailApi.sendInvoice(id, {
+      const result = await emailApi.sendInvoice(id, {
         recipient_email: emailRecipient,
         subject: emailSubject,
         body: emailBody
       });
-      toast.success('Email sent successfully');
+      announceSent('Emailed', result, emailRecipient);
       cancel();
       await onattempt();
     } catch (error) {
       toast.error(error.message || 'Failed to send email');
+      // The dialog stays open, so it has to say when that try may have arrived after all.
+      lastSent = lastEmail(await invoicesApi.events(id).catch(() => [])) || lastSent;
       await onattempt();
     } finally {
       emailSending = false;
