@@ -2,8 +2,9 @@
 
 from datetime import date
 from decimal import Decimal
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
@@ -15,6 +16,10 @@ from invoice_machine.rate_limit import limiter
 from invoice_machine.service.recurring import RecurringService
 
 router = APIRouter(prefix="/api/recurring", tags=["recurring"])
+
+# SQLite integers are 64-bit; binding anything larger raises OverflowError.
+_MAX_ID = 2**63 - 1
+ScheduleId = Annotated[int, Path(ge=1, le=_MAX_ID)]
 
 
 def _validate_schedule_day_for_frequency(
@@ -35,15 +40,17 @@ def _validate_schedule_day_for_frequency(
 class RecurringScheduleCreate(BaseModel):
     """Create recurring schedule request."""
 
-    client_id: int
+    client_id: int = Field(..., ge=1, le=_MAX_ID)
     name: str = Field(..., min_length=1, max_length=255)
     frequency: str = Field(..., pattern="^(daily|weekly|monthly|quarterly|yearly)$")
-    schedule_day: int = Field(1, ge=0, le=31)
+    # Timing left out is read from next_invoice_date when that is given, else the 1st.
+    schedule_day: int | None = Field(None, ge=0, le=31)
     # Which calendar month a yearly schedule bills in (None = month of creation).
     schedule_month: int | None = Field(None, ge=1, le=12)
     # Which month within each quarter a quarterly schedule bills in.
-    quarter_month: int = Field(1, ge=1, le=3)
-    currency_code: str = Field("USD", max_length=3)
+    quarter_month: int | None = Field(None, ge=1, le=3)
+    # None = the client's preferred currency, then the business default.
+    currency_code: str | None = Field(None, max_length=3)
     payment_terms_days: int = Field(30, ge=0, le=365)
     notes: str | None = Field(None, max_length=10000)
     use_default_notes: bool = True
@@ -103,7 +110,7 @@ def _schedule_to_dict(schedule: RecurringSchedule) -> dict:
 @limiter.limit("60/minute")
 async def list_schedules(
     request: Request,
-    client_id: int | None = None,
+    client_id: int | None = Query(None, ge=1, le=_MAX_ID),
     active_only: bool = True,
     session: AsyncSession = Depends(get_session),
 ) -> list[dict]:
@@ -124,7 +131,7 @@ async def create_schedule(
     """Create a new recurring schedule."""
     try:
         line_items = None
-        if data.line_items:
+        if data.line_items is not None:
             line_items = [item.model_dump() for item in data.line_items]
 
         schedule = await RecurringService.create_schedule(
@@ -160,7 +167,7 @@ async def create_schedule(
 @limiter.limit("60/minute")
 async def get_schedule(
     request: Request,
-    schedule_id: int,
+    schedule_id: ScheduleId,
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     """Get a recurring schedule by ID."""
@@ -174,7 +181,7 @@ async def get_schedule(
 @limiter.limit("30/minute")
 async def update_schedule(
     request: Request,
-    schedule_id: int,
+    schedule_id: ScheduleId,
     data: RecurringScheduleUpdate,
     session: AsyncSession = Depends(get_session),
 ) -> dict:
@@ -213,7 +220,7 @@ async def update_schedule(
 @limiter.limit("30/minute")
 async def delete_schedule(
     request: Request,
-    schedule_id: int,
+    schedule_id: ScheduleId,
     session: AsyncSession = Depends(get_session),
 ) -> None:
     """Delete a recurring schedule."""
@@ -226,7 +233,7 @@ async def delete_schedule(
 @limiter.limit("30/minute")
 async def pause_schedule(
     request: Request,
-    schedule_id: int,
+    schedule_id: ScheduleId,
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     """Pause a recurring schedule."""
@@ -243,7 +250,7 @@ async def pause_schedule(
 @limiter.limit("30/minute")
 async def resume_schedule(
     request: Request,
-    schedule_id: int,
+    schedule_id: ScheduleId,
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     """Resume a paused recurring schedule."""
@@ -260,7 +267,7 @@ async def resume_schedule(
 @limiter.limit("10/minute")  # Stricter limit as this creates invoices
 async def trigger_schedule(
     request: Request,
-    schedule_id: int,
+    schedule_id: ScheduleId,
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     """Manually trigger a recurring schedule to create an invoice now."""
