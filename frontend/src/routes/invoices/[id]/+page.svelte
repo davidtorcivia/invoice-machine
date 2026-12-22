@@ -461,6 +461,7 @@
 
   .notes-text {
     white-space: pre-line;
+    overflow-wrap: anywhere;
     color: var(--color-text-secondary);
     line-height: 1.6;
   }

@@ -143,6 +143,8 @@
   .preview-body pre {
     margin: 0;
     white-space: pre-wrap;
+    /* The client link is one long word. */
+    overflow-wrap: anywhere;
     font-family: inherit;
     font-size: 0.875rem;
     line-height: 1.6;
