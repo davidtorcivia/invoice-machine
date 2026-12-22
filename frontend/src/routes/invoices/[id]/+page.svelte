@@ -1,7 +1,5 @@
 <script>
-  import { run } from 'svelte/legacy';
-
-  import { untrack } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
   import { invoicesApi, paymentsApi } from '#lib/api.js';
@@ -21,6 +19,13 @@
   import InvoiceStatusBanner from '#lib/components/invoices/InvoiceStatusBanner.svelte';
   import QuoteResponseCard from '#lib/components/invoices/QuoteResponseCard.svelte';
   import RecordPaymentModal from '#lib/components/invoices/RecordPaymentModal.svelte';
+
+  // Fixed for this page's lifetime: +layout.svelte starts the next invoice afresh, and a
+  // request still running when the user moves on must not pick up the new id.
+  const invoiceId = page.params.id || '';
+
+  let left = false;
+  onDestroy(() => (left = true));
 
   let invoice = $state(/** @type {import('#lib/types.js').Invoice|null} */ (null));
   let items = $state([]);
@@ -44,10 +49,7 @@
   async function loadInvoice() {
     // A refresh keeps the page up: swapping it for a spinner would lose the scroll
     // position and the focused control.
-    if (`${invoice?.id}` !== invoiceId) {
-      invoice = null;
-      loading = true;
-    }
+    if (!invoice) loading = true;
     try {
       const data = await invoicesApi.get(invoiceId);
       invoice = data;
@@ -56,7 +58,7 @@
       activityCard?.reload();
       await loadPayments();
     } catch (error) {
-      toast.error(error.message || 'Failed to load invoice');
+      if (!left) toast.error(error.message || 'Failed to load invoice');
     } finally {
       loading = false;
     }
@@ -178,7 +180,7 @@
     try {
       await invoicesApi.delete(invoiceId);
       toast.success(`${documentLabel} moved to trash`);
-      goto('/invoices');
+      if (!left) goto('/invoices');
     } catch (error) {
       toast.error(error.message || `Failed to delete ${documentLabel.toLowerCase()}`);
     } finally {
@@ -201,7 +203,7 @@
       // a record of exactly what the client accepted.
       const created = await invoicesApi.convertQuote(invoiceId);
       toast.success(`Created invoice ${created.invoice_number}`);
-      await goto(`/invoices/${created.id}`);
+      if (!left) await goto(`/invoices/${created.id}`);
     } catch (error) {
       toast.error(error.message || 'Failed to convert quote');
     } finally {
@@ -214,10 +216,8 @@
     showConvertModal = false;
   }
 
-  let invoiceId = $derived(page.params.id || '');
-  run(() => {
-    if (invoiceId) untrack(loadInvoice);
-  });
+  onMount(loadInvoice);
+
   let isQuote = $derived(invoice?.document_type === 'quote');
   let documentLabel = $derived(isQuote ? 'Quote' : 'Invoice');
   let canRemind = $derived(

@@ -1,4 +1,5 @@
 <script>
+  import { onDestroy } from 'svelte';
   import { emailApi } from '#lib/api.js';
   import { formatCurrency, formatDate, toast } from '#lib/stores.js';
   import ConfirmModal from '#lib/components/ConfirmModal.svelte';
@@ -10,6 +11,8 @@
   let sending = $state(false);
   let opening = false;
 
+  let gone = false;
+  onDestroy(() => (gone = true));
   // Called by the page through bind:this.
   export async function open() {
     if (opening) return;
@@ -18,9 +21,10 @@
       // The address the server would use, which may be newer than the invoice's copy.
       const preview = await emailApi.previewEmail(invoice.id, {});
       recipient = preview.recipient_email || '';
+      if (gone) return;
       if (!recipient) toast.error('This client has no email address. Add one, then send the reminder.');
     } catch (error) {
-      toast.error(error.message || 'Failed to prepare the reminder');
+      if (!gone) toast.error(error.message || 'Failed to prepare the reminder');
     } finally {
       opening = false;
     }

@@ -1,6 +1,5 @@
 <script>
-  import { run } from 'svelte/legacy';
-
+  import { onDestroy, onMount } from 'svelte';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
   import { analyticsApi, clientsApi, invoicesApi } from '#lib/api.js';
@@ -12,6 +11,12 @@
   import ClientSidebarDetails from '#lib/components/clients/ClientSidebarDetails.svelte';
   import ClientStatsGrid from '#lib/components/clients/ClientStatsGrid.svelte';
 
+  // Fixed for this page's lifetime: +layout.svelte starts the next client afresh, and a
+  // request still running when the user moves on must not pick up the new id.
+  const clientId = page.params.id || '';
+
+  let left = false;
+  onDestroy(() => (left = true));
 
   let client = $state(/** @type {import('#lib/types.js').Client|null} */ (null));
   let invoices = $state([]);
@@ -64,7 +69,7 @@
       pagination = invoicesData.pagination;
       stats = statsData;
     } catch (error) {
-      if (seq !== loadSeq) return;
+      if (left || seq !== loadSeq) return;
       toast.error(error.message || 'Failed to load client');
       goto('/clients');
     } finally {
@@ -97,7 +102,7 @@
     try {
       await clientsApi.delete(clientId);
       toast.success('Client moved to trash');
-      goto('/clients');
+      if (!left) goto('/clients');
     } catch (error) {
       toast.error(error.message || 'Failed to delete client');
     } finally {
@@ -108,10 +113,8 @@
   function cancelDelete() {
     showDeleteModal = false;
   }
-  let clientId = $derived(page.params.id || '');
-  run(() => {
-    if (clientId) loadData();
-  });
+
+  onMount(loadData);
 </script>
 
 <Header title={client?.business_name || client?.name || 'Client'} />

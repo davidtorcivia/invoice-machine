@@ -1,5 +1,5 @@
 <script>
-  import { tick } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import { goto } from '$app/navigation';
   import { emailApi, invoicesApi } from '#lib/api.js';
   import { formatCurrency, toast } from '#lib/stores.js';
@@ -44,6 +44,9 @@
 
   /** @type {HTMLElement | undefined} */
   let panel = $state();
+  let left = false;
+  onDestroy(() => (left = true));
+
 
   /** @param {AttentionItem} item */
   function actionLabel(item) {
@@ -114,7 +117,7 @@
       if (item.action === 'convert') {
         const created = await invoicesApi.convertQuote(item.invoice_id);
         toast.success(`Created invoice ${created.invoice_number}`);
-        await goto(`/invoices/${created.id}`);
+        if (!left) await goto(`/invoices/${created.id}`);
         return;
       }
       if (item.action === 'send_reminder') {

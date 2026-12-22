@@ -1,4 +1,5 @@
 <script>
+  import { onDestroy } from 'svelte';
   import { emailApi, invoicesApi } from '#lib/api.js';
   import { toast } from '#lib/stores.js';
   import SendInvoiceEmailModal from './SendInvoiceEmailModal.svelte';
@@ -14,8 +15,18 @@
   let emailBody = $state('');
   let lastSent = $state(/** @type {import('#lib/types.js').InvoiceEvent | null} */ (null));
 
+  // What the open dialog is about. `invoiceId` may change under it, and a preview may
+  // arrive after its dialog was closed and another opened: either would mail one
+  // client's document to another.
+  let targetId = $state(/** @type {number | string} */ (''));
+  let openSeq = 0;
+  onDestroy(() => (openSeq += 1));
+
   // Called by the page through bind:this.
   export async function open() {
+    const seq = ++openSeq;
+    const id = invoiceId;
+    targetId = id;
     show = true;
     emailLoading = true;
     emailRecipient = '';
@@ -23,24 +34,27 @@
 
     try {
       const [preview, events] = await Promise.all([
-        emailApi.previewEmail(invoiceId, {}),
+        emailApi.previewEmail(id, {}),
         // Only warns about sending twice, so it must not stop the first send.
-        invoicesApi.events(invoiceId).catch(() => [])
+        invoicesApi.events(id).catch(() => [])
       ]);
+      if (seq !== openSeq) return;
       lastSent = events.find((event) => event.type === 'emailed') || null;
       // The address the server itself would use, which may be newer than the invoice's copy.
       emailRecipient = preview.recipient_email || '';
       emailSubject = preview.subject;
       emailBody = preview.body;
     } catch (error) {
+      if (seq !== openSeq) return;
       toast.error(error.message || 'Failed to load email preview');
       show = false;
     } finally {
-      emailLoading = false;
+      if (seq === openSeq) emailLoading = false;
     }
   }
 
   function cancel() {
+    openSeq += 1;
     show = false;
     emailSubject = '';
     emailBody = '';
@@ -53,9 +67,10 @@
       return;
     }
 
+    const id = targetId;
     emailSending = true;
     try {
-      await emailApi.sendInvoice(invoiceId, {
+      await emailApi.sendInvoice(id, {
         recipient_email: emailRecipient,
         subject: emailSubject,
         body: emailBody

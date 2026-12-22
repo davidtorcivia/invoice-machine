@@ -19,7 +19,9 @@
   import InvoiceTaxCard from '#lib/components/invoices/InvoiceTaxCard.svelte';
   import InvoiceTypeCard from '#lib/components/invoices/InvoiceTypeCard.svelte';
 
-  let invoiceId = $derived(page.params.id || '');
+  // Fixed for this page's lifetime: +layout.svelte starts the next invoice afresh, and a
+  // request still running when the user moves on must not pick up the new id.
+  const invoiceId = page.params.id || '';
 
   /**
    * @typedef {{ id: string, name: string, instructions?: string }} PaymentMethod

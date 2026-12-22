@@ -18,7 +18,9 @@
   import ClientPreferencesSection from '#lib/components/clients/ClientPreferencesSection.svelte';
   import ClientTaxSettingsSection from '#lib/components/clients/ClientTaxSettingsSection.svelte';
 
-  let clientId = $derived(page.params.id || '');
+  // Fixed for this page's lifetime: +layout.svelte starts the next client afresh, and a
+  // request still running when the user moves on must not pick up the new id.
+  const clientId = page.params.id || '';
 
   let client = $state(/** @type {import('#lib/types.js').Client|null} */ (null));
   let loading = $state(true);
