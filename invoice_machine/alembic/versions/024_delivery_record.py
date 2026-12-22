@@ -1,0 +1,116 @@
+"""Three-decimal tax rates, invoice activity, quote responses and client links.
+
+DECIMAL(5,2) read a stored 8.875 back as 8.88, so editing any field of an invoice
+recomputed its tax at the wrong rate. SQLite kept the exact value on every invoice
+created through the API, so widening the column is enough to recover those.
+Profile, client and schedule rates saved through a rounded form cannot be
+recovered. Totals are deliberately not recomputed: issued documents stay as sent.
+
+The PDF template lost line items under its footer, and cached files keep the
+damage, so every cached PDF is marked for re-rendering on next use.
+
+Revision ID: 024_delivery_record
+Revises: 023_enforce_not_null
+Create Date: 2026-12-22
+
+"""
+
+from collections.abc import Sequence
+
+import sqlalchemy as sa
+from alembic import op
+
+revision: str = "024_delivery_record"
+down_revision: str | None = "023_enforce_not_null"
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
+
+_TAX_COLUMNS = {
+    "business_profile": ("default_tax_rate", False),
+    "clients": ("tax_rate", True),
+    "invoices": ("tax_rate", False),
+    "recurring_schedules": ("tax_rate", True),
+}
+
+
+def _trigger_sql(conn: sa.Connection, table: str) -> dict[str, str]:
+    rows = conn.execute(
+        sa.text("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = :t"),
+        {"t": table},
+    )
+    return {row.name: row.sql for row in rows}
+
+
+def _retype_tax_rates(old: sa.types.TypeEngine, new: sa.types.TypeEngine) -> None:
+    conn = op.get_bind()
+    for table, (column, nullable) in _TAX_COLUMNS.items():
+        # The rebuild drops the table's triggers, including the FTS sync ones.
+        triggers = _trigger_sql(conn, table)
+        with op.batch_alter_table(table) as batch_op:
+            batch_op.alter_column(column, existing_type=old, type_=new, existing_nullable=nullable)
+        for sql in triggers.values():
+            conn.exec_driver_sql(sql)
+        missing = triggers.keys() - _trigger_sql(conn, table).keys()
+        if missing:
+            raise RuntimeError(f"Triggers on {table} were not restored: {sorted(missing)}")
+
+
+def upgrade() -> None:
+    _retype_tax_rates(sa.DECIMAL(5, 2), sa.DECIMAL(6, 3))
+
+    op.add_column(
+        "business_profile",
+        sa.Column("client_links_enabled", sa.Integer(), nullable=False, server_default="0"),
+    )
+    op.add_column("invoices", sa.Column("first_sent_at", sa.DateTime(), nullable=True))
+    op.add_column("invoices", sa.Column("quote_response", sa.String(10), nullable=True))
+    op.add_column("invoices", sa.Column("quote_responded_at", sa.DateTime(), nullable=True))
+    op.add_column("invoices", sa.Column("quote_responded_name", sa.String(255), nullable=True))
+    op.add_column("recurring_schedules", sa.Column("last_period_date", sa.Date(), nullable=True))
+
+    op.create_table(
+        "invoice_events",
+        sa.Column("id", sa.Integer(), primary_key=True, autoincrement=True),
+        sa.Column(
+            "invoice_id",
+            sa.Integer(),
+            sa.ForeignKey("invoices.id", ondelete="CASCADE"),
+            nullable=False,
+        ),
+        sa.Column("type", sa.String(30), nullable=False),
+        sa.Column("detail", sa.Text(), nullable=True),
+        sa.Column("created_at", sa.DateTime(), nullable=False),
+    )
+    op.create_index("idx_invoice_events_invoice", "invoice_events", ["invoice_id", "created_at"])
+
+    # Only what the database already knows. When an old invoice was emailed was
+    # never recorded, so no such event is invented for it.
+    op.execute(
+        "INSERT INTO invoice_events (invoice_id, type, created_at) "
+        "SELECT id, 'created', created_at FROM invoices"
+    )
+    op.execute(
+        "INSERT INTO invoice_events (invoice_id, type, detail, created_at) "
+        "SELECT p.invoice_id, 'payment_recorded', "
+        "json_object('amount', printf('%.2f', p.amount), 'currency_code', p.currency_code, "
+        "'payment_date', p.payment_date), p.created_at "
+        "FROM payments p JOIN invoices i ON i.id = p.invoice_id"
+    )
+    op.execute(
+        "INSERT INTO invoice_events (invoice_id, type, created_at) "
+        "SELECT id, 'reminder_sent', last_reminder_sent_at FROM invoices "
+        "WHERE last_reminder_sent_at IS NOT NULL"
+    )
+
+    op.execute("UPDATE invoices SET pdf_generated_at = NULL")
+
+
+def downgrade() -> None:
+    op.drop_index("idx_invoice_events_invoice", table_name="invoice_events")
+    op.drop_table("invoice_events")
+    op.drop_column("recurring_schedules", "last_period_date")
+    for column in ("quote_responded_name", "quote_responded_at", "quote_response"):
+        op.drop_column("invoices", column)
+    op.drop_column("invoices", "first_sent_at")
+    op.drop_column("business_profile", "client_links_enabled")
+    _retype_tax_rates(sa.DECIMAL(6, 3), sa.DECIMAL(5, 2))

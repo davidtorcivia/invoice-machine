@@ -15,6 +15,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    TypeDecorator,
     event,
 )
 from sqlalchemy.engine import CursorResult
@@ -38,6 +39,23 @@ class Base(DeclarativeBase):
     """Base class for all models."""
 
     pass
+
+
+class TaxRate(TypeDecorator[Decimal]):
+    """A percentage with up to three decimals (New York City sales tax is 8.875%).
+
+    Reads as "8.875" but "8.25" and "0.00", never "8.250": the value is printed
+    as-is on PDFs, in exports and in API responses.
+    """
+
+    impl = DECIMAL(6, 3)
+    cache_ok = True
+
+    def process_result_value(self, value: Decimal | None, dialect: Any) -> Decimal | None:
+        if value is None:
+            return None
+        two_places = value.quantize(Decimal("0.01"))
+        return two_places if two_places == value else value
 
 
 class User(Base):
@@ -106,7 +124,7 @@ class BusinessProfile(Base):
     # JSON: {endpoint_url, access_key_id, secret_access_key, bucket, region, prefix}
     backup_s3_config: Mapped[str | None] = mapped_column(Text, nullable=True)
     default_tax_enabled: Mapped[int] = mapped_column(Integer, default=0)
-    default_tax_rate: Mapped[Decimal] = mapped_column(DECIMAL(5, 2), default=Decimal("0.00"))
+    default_tax_rate: Mapped[Decimal] = mapped_column(TaxRate, default=Decimal("0.00"))
     default_tax_name: Mapped[str] = mapped_column(String(50), default="Tax")
     smtp_enabled: Mapped[int] = mapped_column(Integer, default=0)
     smtp_host: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -134,6 +152,9 @@ class BusinessProfile(Base):
     # Both encrypted at rest (enc: prefix) via invoice_machine.crypto.
     stripe_secret_key: Mapped[str | None] = mapped_column(String(500), nullable=True)
     stripe_webhook_secret: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # Give every document sent to a client a link to its hosted page. Off by
+    # default: the link needs an app base URL the client can actually reach.
+    client_links_enabled: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     # JSON object of currency code -> rate into default_currency_code.
     fx_rates: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
@@ -248,7 +269,7 @@ class Client(Base):
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Per-client tax settings (None = use global default, explicit value = override)
     tax_enabled: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    tax_rate: Mapped[Decimal | None] = mapped_column(DECIMAL(5, 2), nullable=True)
+    tax_rate: Mapped[Decimal | None] = mapped_column(TaxRate, nullable=True)
     tax_name: Mapped[str | None] = mapped_column(String(50), nullable=True)
     # Per-client currency preference (None = use global default)
     preferred_currency: Mapped[str | None] = mapped_column(String(3), nullable=True)
@@ -307,7 +328,7 @@ class Invoice(Base):
     subtotal: Mapped[Decimal] = mapped_column(DECIMAL(10, 2), default=0)
     # Snapshot of the applicable tax settings at invoice creation time.
     tax_enabled: Mapped[int] = mapped_column(Integer, default=0)
-    tax_rate: Mapped[Decimal] = mapped_column(DECIMAL(5, 2), default=Decimal("0.00"))
+    tax_rate: Mapped[Decimal] = mapped_column(TaxRate, default=Decimal("0.00"))
     tax_name: Mapped[str] = mapped_column(String(50), default="Tax")
     tax_amount: Mapped[Decimal] = mapped_column(DECIMAL(10, 2), default=Decimal("0.00"))
     total: Mapped[Decimal] = mapped_column(DECIMAL(10, 2), default=0)
@@ -334,7 +355,17 @@ class Invoice(Base):
     reminders_sent: Mapped[str | None] = mapped_column(Text, nullable=True)
     last_reminder_sent_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
-    # Hosted payment link (Stripe Checkout Session) for this invoice.
+    # When the document first reached the client by email. NULL means never, or
+    # sent before this was recorded: old rows are unknown, not guessed.
+    first_sent_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    # The client's answer to a quote ("accepted"/"declined"). Not a status value,
+    # for the reason given on is_partially_paid.
+    quote_response: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    quote_responded_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    quote_responded_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+    # Public link for this invoice: the /pay/<token> page.
     payment_link_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     # Token of the permanent /pay/<token> page, not a Stripe id; see api/pay.py.
     payment_link_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -504,6 +535,23 @@ class Payment(Base):
         # (provider, idempotency_key) index would enforce nothing.
         Index("uq_payments_idempotency_key", "idempotency_key", unique=True),
     )
+
+
+class InvoiceEvent(Base):
+    """One entry in an invoice's activity history; see service/events.py."""
+
+    __tablename__ = "invoice_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    invoice_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("invoices.id", ondelete="CASCADE"), nullable=False
+    )
+    type: Mapped[str] = mapped_column(String(30), nullable=False)
+    # JSON object; keys depend on the type.
+    detail: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, nullable=False)
+
+    __table_args__ = (Index("idx_invoice_events_invoice", "invoice_id", "created_at"),)
 
 
 def _digest_session_token(token: str) -> str:
@@ -678,13 +726,17 @@ class RecurringSchedule(Base):
     email_body_template: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Tax settings (inherit from client/global if not set)
     tax_enabled: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    tax_rate: Mapped[Decimal | None] = mapped_column(DECIMAL(5, 2), nullable=True)
+    tax_rate: Mapped[Decimal | None] = mapped_column(TaxRate, nullable=True)
     tax_name: Mapped[str | None] = mapped_column(String(50), nullable=True)
     is_active: Mapped[int] = mapped_column(Integer, default=1)
     next_invoice_date: Mapped[date] = mapped_column(Date, nullable=False)
     last_invoice_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("invoices.id"), nullable=True
     )
+    # The billing period most recently invoiced on schedule. last_invoice_id cannot
+    # stand in for it: purging trash clears that, and a manual trigger sets it.
+    # NULL means never billed, or billed before this was recorded.
+    last_period_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
 

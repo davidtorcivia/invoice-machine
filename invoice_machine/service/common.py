@@ -14,6 +14,7 @@ from invoice_machine.database import (
     BusinessProfile,
     Client,
     Invoice,
+    InvoiceEvent,
     InvoiceItem,
     RecurringSchedule,
 )
@@ -41,6 +42,34 @@ BILLED_STATUSES = ("sent", "paid", "overdue")
 def quantize_money(amount: Decimal | float | int | str) -> Decimal:
     """Round a monetary amount to 2 decimal places (ROUND_HALF_UP)."""
     return Decimal(str(amount)).quantize(CENTS, rounding=ROUND_HALF_UP)
+
+
+# Currencies with no minor unit: 1 yen is the smallest amount that exists.
+_ZERO_DECIMAL_CURRENCIES = frozenset(
+    "BIF CLP DJF GNF JPY KMF KRW MGA PYG RWF UGX VND VUV XAF XOF XPF".split()
+)
+# Currencies with 1000 minor units to the major unit.
+_THREE_DECIMAL_CURRENCIES = frozenset({"BHD", "JOD", "KWD", "OMR", "TND"})
+
+
+def currency_exponent(currency_code: str | None) -> int:
+    """Number of decimal places in the currency's minor unit."""
+    code = (currency_code or "USD").upper()
+    if code in _ZERO_DECIMAL_CURRENCIES:
+        return 0
+    if code in _THREE_DECIMAL_CURRENCIES:
+        return 3
+    return 2
+
+
+def round_for_currency(amount: Decimal | float | int | str, currency_code: str | None) -> Decimal:
+    """Round to what the currency can express, stored at two places.
+
+    Tax on a yen invoice otherwise produces an amount nobody can pay. Capped at two
+    places even for three-decimal currencies: that is the scale money is stored at.
+    """
+    step = Decimal(1).scaleb(-min(currency_exponent(currency_code), 2))
+    return quantize_money(Decimal(str(amount)).quantize(step, rounding=ROUND_HALF_UP))
 
 
 def line_item_total(
@@ -147,10 +176,78 @@ def validate_document_fields(
     """Range-check fields MCP passes straight through (REST also checks them in its schemas)."""
     if payment_terms_days is not None and not (0 <= payment_terms_days <= 365):
         raise ValueError("Payment terms must be between 0 and 365 days")
-    if tax_rate is not None and (tax_rate < 0 or tax_rate > 100):
-        raise ValueError("Tax rate must be between 0 and 100")
+    normalize_tax_rate(tax_rate)
     if document_type is not None and document_type not in VALID_DOCUMENT_TYPES:
         raise ValueError(f"Invalid document type. Must be one of: {list(VALID_DOCUMENT_TYPES)}")
+
+
+def normalize_tax_rate(value: Decimal | float | int | str | None) -> Decimal | None:
+    """Validate a tax percentage: 0 to 100 with at most three decimals.
+
+    Finer rates are refused rather than rounded. The first calculation would use the
+    exact rate and every later one the stored rate, so editing a typo would change
+    what the client owes.
+    """
+    if value is None:
+        return None
+    try:
+        rate = Decimal(str(value))
+    except (ArithmeticError, ValueError, TypeError):
+        raise ValueError("Tax rate must be a number") from None
+    if not rate.is_finite() or not 0 <= rate <= 100:
+        raise ValueError("Tax rate must be between 0 and 100")
+    if rate != rate.quantize(Decimal("0.001")):
+        raise ValueError("Tax rate supports at most 3 decimal places")
+    two_places = rate.quantize(Decimal("0.01"))
+    return two_places if two_places == rate else rate.quantize(Decimal("0.001"))
+
+
+def normalize_unit_price(value: Decimal | float | int | str) -> Decimal:
+    """Validate a unit price: finite, not negative, at most two decimals.
+
+    A finer price is refused rather than rounded: 10,000 words at $0.085 would be
+    billed as $900 instead of $850.
+    """
+    try:
+        price = Decimal(str(value))
+    except (ArithmeticError, ValueError, TypeError):
+        raise ValueError("Unit price must be a number") from None
+    if not price.is_finite():
+        raise ValueError("Unit price must be a finite number")
+    if price < 0:
+        raise ValueError("Unit price cannot be negative")
+    if price >= Decimal("100000000"):
+        raise ValueError("Unit price is too large")
+    if price != quantize_money(price):
+        raise ValueError(
+            "Unit price supports at most 2 decimal places. For a finer rate, enter the "
+            "line's full amount with a quantity of 1."
+        )
+    return quantize_money(price)
+
+
+def normalize_currency_code(value: str | None) -> str | None:
+    """Upper-case a three-letter currency code; empty means "not given"."""
+    code = (value or "").strip().upper()
+    if not code:
+        return None
+    if not (len(code) == 3 and code.isascii() and code.isalpha()):
+        raise ValueError("Currency must be a 3-letter code such as USD")
+    return code
+
+
+def resolve_currency(
+    currency_code: str | None,
+    client: Client | None = None,
+    business: BusinessProfile | None = None,
+) -> str:
+    """Pick the explicit currency, then the client's, then the business default."""
+    return (
+        normalize_currency_code(currency_code)
+        or normalize_currency_code(client.preferred_currency if client else None)
+        or normalize_currency_code(business.default_currency_code if business else None)
+        or "USD"
+    )
 
 
 def resolve_payment_terms(
@@ -400,6 +497,7 @@ async def purge_trashed_records(
         .values(converted_from_invoice_id=None)
     )
     await session.execute(delete(InvoiceItem).where(InvoiceItem.invoice_id.in_(invoice_ids)))
+    await session.execute(delete(InvoiceEvent).where(InvoiceEvent.invoice_id.in_(invoice_ids)))
     await session.execute(delete(Invoice).where(invoice_filter))
 
     client_ids = select(Client.id).where(client_filter, ~remaining_invoice_exists)

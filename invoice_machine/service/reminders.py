@@ -55,6 +55,11 @@ def business_now(profile: BusinessProfile | None):
     return utc_now().astimezone(zone)
 
 
+async def business_today(session: AsyncSession) -> date:
+    """Today's date where the business is. Dates on documents and payments use this."""
+    return business_now(await BusinessProfile.get(session)).date()
+
+
 DEFAULT_REMINDER_SUBJECT = "Reminder: {document_type} {invoice_number} ({due_status})"
 DEFAULT_REMINDER_BODY = """Dear {client_name},
 

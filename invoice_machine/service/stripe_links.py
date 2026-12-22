@@ -26,6 +26,7 @@ from decimal import Decimal
 import httpx
 
 from invoice_machine.database import BusinessProfile, Invoice
+from invoice_machine.service.common import currency_exponent
 from invoice_machine.utils import utc_now
 
 logger = logging.getLogger(__name__)
@@ -39,42 +40,9 @@ _HTTP_TIMEOUT = httpx.Timeout(20.0, connect=10.0)
 # Tolerance for webhook timestamp skew, per Stripe's replay-protection guidance.
 WEBHOOK_TOLERANCE_SECONDS = 300
 
-# Currencies with no minor unit: the amount is passed as-is, not multiplied.
-_ZERO_DECIMAL_CURRENCIES = {
-    "BIF",
-    "CLP",
-    "DJF",
-    "GNF",
-    "JPY",
-    "KMF",
-    "KRW",
-    "MGA",
-    "PYG",
-    "RWF",
-    "UGX",
-    "VND",
-    "VUV",
-    "XAF",
-    "XOF",
-    "XPF",
-}
-# Currencies with 1000 minor units to the major unit. Treating these as 2-decimal
-# undercharges the customer by a factor of ten.
-_THREE_DECIMAL_CURRENCIES = {"BHD", "JOD", "KWD", "OMR", "TND"}
-
 
 class StripeError(Exception):
     """Raised when Stripe rejects a request or is unreachable."""
-
-
-def currency_exponent(currency_code: str) -> int:
-    """Number of decimal places in the currency's minor unit."""
-    code = (currency_code or "USD").upper()
-    if code in _ZERO_DECIMAL_CURRENCIES:
-        return 0
-    if code in _THREE_DECIMAL_CURRENCIES:
-        return 3
-    return 2
 
 
 def to_stripe_amount(amount: Decimal, currency_code: str) -> int:

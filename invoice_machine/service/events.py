@@ -1,0 +1,83 @@
+"""An invoice's activity history: what happened to it, and when.
+
+Events are a record for the owner to read. Nothing recomputes money or status from
+them; the payments table and the invoice row stay authoritative.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import insert, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from invoice_machine.database import InvoiceEvent
+from invoice_machine.utils import utc_now
+
+CREATED = "created"
+EMAILED = "emailed"
+REMINDER_SENT = "reminder_sent"
+EMAIL_FAILED = "email_failed"
+LINK_OPENED = "link_opened"
+PAYMENT_RECORDED = "payment_recorded"
+PAYMENT_DELETED = "payment_deleted"
+STATUS_CHANGED = "status_changed"
+QUOTE_ACCEPTED = "quote_accepted"
+QUOTE_DECLINED = "quote_declined"
+CONVERTED = "converted"
+
+
+async def record_event(
+    session: AsyncSession,
+    invoice_id: int,
+    event_type: str,
+    *,
+    created_at: datetime | None = None,
+    **detail: Any,
+) -> None:
+    """Append an event in the caller's transaction; the caller commits.
+
+    A Core INSERT, so the invoice row is untouched: bumping its updated_at would mark
+    the PDF stale each time a client opened the link.
+    """
+    kept = {key: value for key, value in detail.items() if value is not None}
+    await session.execute(
+        insert(InvoiceEvent).values(
+            invoice_id=invoice_id,
+            type=event_type,
+            detail=json.dumps(kept, default=str) if kept else None,
+            created_at=created_at or utc_now(),
+        )
+    )
+
+
+def event_detail(event: InvoiceEvent) -> dict[str, Any]:
+    """The event's detail as a dict; unreadable JSON reads as empty."""
+    try:
+        parsed = json.loads(event.detail) if event.detail else {}
+    except json.JSONDecodeError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+async def list_events(session: AsyncSession, invoice_id: int, limit: int = 200) -> list[dict]:
+    """An invoice's history, newest first."""
+    rows = (
+        await session.execute(
+            select(InvoiceEvent)
+            .where(InvoiceEvent.invoice_id == invoice_id)
+            .order_by(InvoiceEvent.created_at.desc(), InvoiceEvent.id.desc())
+            .limit(limit)
+        )
+    ).scalars()
+    return [
+        {
+            "id": event.id,
+            "type": event.type,
+            "detail": event_detail(event),
+            "created_at": event.created_at.isoformat(),
+        }
+        for event in rows
+    ]

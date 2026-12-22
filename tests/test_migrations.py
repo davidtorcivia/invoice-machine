@@ -377,7 +377,7 @@ def test_migration_022_turns_checkout_session_links_into_pay_links():
         conn.commit()
         conn.close()
 
-        upgrade("head")
+        upgrade("022_permanent_pay_links")
 
         conn = sqlite3.connect(str(db_file))
         try:
@@ -574,7 +574,7 @@ def test_upgrade_tolerates_preexisting_fk_violations(tmp_path):
     conn = sqlite3.connect(str(db_file))
     try:
         assert conn.execute("SELECT version_num FROM alembic_version").fetchone()[0] == (
-            "023_enforce_not_null"
+            "024_delivery_record"
         )
         assert conn.execute("SELECT COUNT(*) FROM invoice_items").fetchone()[0] == 3
     finally:
@@ -618,5 +618,48 @@ def test_upgrade_rolls_back_introduced_fk_violations(tmp_path):
         assert _FTS_TRIGGERS <= names
         assert "idx_invoices_status" in names
         assert not [n for n in names if n.startswith("_alembic_tmp")]
+    finally:
+        conn.close()
+
+
+def test_migration_024_keeps_exact_tax_rates_and_records_known_history(tmp_path):
+    import sqlite3
+    from decimal import Decimal
+
+    from sqlalchemy import create_engine, select
+
+    from invoice_machine.database import Invoice
+
+    db_file = tmp_path / "delivery.db"
+    _seed_at_022(
+        db_file,
+        "UPDATE invoices SET tax_enabled = 1, tax_rate = 8.875, subtotal = 10000, "
+        "tax_amount = 887.5, total = 10887.5, pdf_generated_at = '2026-01-03', "
+        "last_reminder_sent_at = '2026-02-03 09:00:00';",
+    )
+    result = _upgrade(db_file, "head")
+    assert result.returncode == 0, result.stderr
+
+    engine = create_engine(f"sqlite:///{db_file}")
+    try:
+        with engine.connect() as conn:
+            row = conn.execute(
+                select(Invoice.tax_rate, Invoice.total, Invoice.pdf_generated_at)
+            ).one()
+    finally:
+        engine.dispose()
+    # Total untouched, and the PDF is due a re-render under the fixed template.
+    assert row == (Decimal("8.875"), Decimal("10887.50"), None)
+
+    conn = sqlite3.connect(str(db_file))
+    try:
+        events = conn.execute("SELECT type, detail FROM invoice_events ORDER BY id").fetchall()
+        assert [event[0] for event in events] == ["created", "payment_recorded", "reminder_sent"]
+        assert '"amount":"5.00"' in events[1][1]
+        triggers = {
+            r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='trigger'")
+        }
+        assert _FTS_TRIGGERS <= triggers
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
     finally:
         conn.close()
