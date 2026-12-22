@@ -10,7 +10,7 @@ import json
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import insert, select
+from sqlalchemy import insert, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from invoice_machine.database import InvoiceEvent
@@ -26,6 +26,7 @@ PAYMENT_DELETED = "payment_deleted"
 STATUS_CHANGED = "status_changed"
 QUOTE_ACCEPTED = "quote_accepted"
 QUOTE_DECLINED = "quote_declined"
+QUOTE_RESPONSE_CLEARED = "quote_response_cleared"
 CONVERTED = "converted"
 
 
@@ -51,6 +52,30 @@ async def record_event(
             type=event_type,
             detail=json.dumps(kept, default=str) if kept else None,
             created_at=created_at or utc_now(),
+        )
+    )
+
+
+async def record_link_opened(session: AsyncSession, invoice_id: int, since: datetime) -> None:
+    """Note that the client link was opened, unless that is already noted after ``since``.
+
+    Mail scanners and link previews open links too, so this is weak evidence that a
+    person read anything. One statement, because a preview and the reader can arrive
+    together and would both find no earlier entry.
+    """
+    noted = select(InvoiceEvent.id).where(
+        InvoiceEvent.invoice_id == invoice_id,
+        InvoiceEvent.type == LINK_OPENED,
+        InvoiceEvent.created_at >= since,
+    )
+    await session.execute(
+        insert(InvoiceEvent).from_select(
+            ["invoice_id", "type", "created_at"],
+            select(
+                literal(invoice_id),
+                literal(LINK_OPENED),
+                literal(utc_now(), InvoiceEvent.created_at.type),
+            ).where(~noted.exists()),
         )
     )
 

@@ -1,107 +1,172 @@
-"""The public pay page behind every shared payment link.
+"""The public page behind every client link: /pay/<token>.
 
-No login: the unguessable token in the path is the credential, and it only
-ever starts a Stripe checkout for that invoice's outstanding balance.
+No login: the unguessable token in the path is the credential. It shows one document,
+starts a Stripe checkout for its balance, or takes one answer to a quote. Everything is
+under /pay/ because people behind a login wall already let that path through.
 """
 
 import logging
-from html import escape
+from functools import lru_cache
+from pathlib import Path
 
-from fastapi import APIRouter, Depends, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, Form, Request
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.background import BackgroundTask
 
+from invoice_machine.api.auth import SESSION_COOKIE_NAME, get_session_data
+from invoice_machine.app_middleware import static_dir
 from invoice_machine.config import get_settings
 from invoice_machine.database import BusinessProfile, Invoice, get_session
 from invoice_machine.rate_limit import limiter
-from invoice_machine.service.common import format_currency
+from invoice_machine.service.client_page import (
+    find_document,
+    is_issued,
+    note_link_opened,
+    render_document,
+    render_message,
+    sender_name,
+)
+from invoice_machine.service.common import takes_online_payment
 from invoice_machine.service.email import invoice_recipient
+from invoice_machine.service.quote_responses import (
+    ACCEPTED,
+    DECLINED,
+    notify_owner,
+    record_response,
+)
 from invoice_machine.service.stripe_links import StripeError, create_payment_link
+from invoice_machine.utils import confined_file, sanitize_filename_component
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(include_in_schema=False)
 
-_PAGE = """<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex">
-<title>{title}</title>
-<style>
-body{{font-family:system-ui,sans-serif;background:#f5f5f4;color:#1c1917;margin:0;
-display:grid;place-items:center;min-height:100vh}}
-main{{background:#fff;border-radius:12px;padding:2rem;max-width:26rem;margin:1rem;
-box-shadow:0 1px 3px rgba(0,0,0,.1)}}
-h1{{font-size:1.25rem;margin:0 0 .75rem}}p{{line-height:1.5;margin:0 0 1rem}}
-a.button{{display:inline-block;background:#16a34a;color:#fff;padding:.6rem 1.2rem;
-border-radius:8px;text-decoration:none;font-weight:600}}
-</style></head>
-<body><main><h1>{title}</h1>{body}</main></body></html>"""
+# The token is in the URL, so it must not leak through a cache, a referrer or a search
+# engine.
+_PRIVATE_HEADERS = {
+    "Cache-Control": "no-store",
+    "Referrer-Policy": "no-referrer",
+    "X-Robots-Tag": "noindex, nofollow",
+}
+# Tighter than the app's own policy: the page has no scripts, so none may run.
+_PAGE_HEADERS = _PRIVATE_HEADERS | {
+    "Content-Security-Policy": (
+        "default-src 'none'; img-src data:; font-src 'self'; style-src 'unsafe-inline'; "
+        "form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+    )
+}
 
 
-def _page(title: str, message: str, *, action: str = "", status_code: int = 200) -> HTMLResponse:
-    body = f"<p>{escape(message)}</p>{action}"
-    return HTMLResponse(_PAGE.format(title=escape(title), body=body), status_code=status_code)
+def _page(html: str, status_code: int = 200) -> HTMLResponse:
+    return HTMLResponse(html, status_code=status_code, headers=_PAGE_HEADERS)
+
+
+def _back_to_page(token: str, result: str | None = None, **kwargs) -> RedirectResponse:
+    """Redirect to the page, so that reloading it never repeats a POST."""
+    query = f"?result={result}" if result else ""
+    return RedirectResponse(
+        f"/pay/{token}{query}", status_code=303, headers=_PRIVATE_HEADERS, **kwargs
+    )
+
+
+def _not_found() -> HTMLResponse:
+    """The same for a mistyped, replaced or trashed link: it must not say which."""
+    return _page(
+        render_message(
+            "Link not found",
+            "This link does not work. It may have been replaced, or cut short in an email. "
+            "Please ask whoever sent it to you for a new one.",
+        ),
+        status_code=404,
+    )
+
+
+async def _open(session: AsyncSession, token: str) -> Invoice | Response:
+    """The document a client may see, or the page that says why there is none."""
+    document = await find_document(session, token)
+    if document is None:
+        return _not_found()
+    if not is_issued(document):
+        sender = sender_name(await BusinessProfile.get_or_create(session))
+        message = f"{sender} has not sent this document yet. Please check back later."
+        return _page(render_message("Not available yet", message), status_code=404)
+    return document
+
+
+@lru_cache(maxsize=2)
+def _font_file(subset: str) -> Path | None:
+    """The app's own Inter, which the build stores under a hashed name."""
+    assets = static_dir() / "_app" / "immutable" / "assets"
+    return next(iter(assets.glob(f"inter-{subset}-wght-normal.*.woff2")), None)
+
+
+# Under /pay/ because a login wall in front of the app covers /_app/.
+@router.get("/pay/inter-{subset}.woff2")
+def pay_font(subset: str) -> Response:
+    """The PDF's typeface, for the page."""
+    font = _font_file(subset) if subset in ("latin", "latin-ext") else None
+    if font is None:
+        return Response(status_code=404)
+    return FileResponse(
+        font, media_type="font/woff2", headers={"Cache-Control": "public, max-age=604800"}
+    )
 
 
 @router.get("/pay/{token}")
-@limiter.limit("30/minute")
-async def pay_invoice(
+@limiter.limit("60/minute")
+async def client_page(
     request: Request,
     token: str,
     result: str | None = None,
     session: AsyncSession = Depends(get_session),
 ):
+    """Show the client their invoice or quote."""
+    document = await _open(session, token)
+    if isinstance(document, Response):
+        return document
+    html = await render_document(session, document, result=result)
+
+    cookie = request.cookies.get(SESSION_COOKIE_NAME)
+    if not cookie or not await get_session_data(session, cookie):
+        # Not the owner checking their own link.
+        await note_link_opened(session, document)
+    return _page(html)
+
+
+@router.get("/pay/{token}/pdf")
+@limiter.limit("20/minute")
+async def client_pdf(request: Request, token: str, session: AsyncSession = Depends(get_session)):
+    """Download the document's PDF."""
+    from invoice_machine.pdf.generator import store_invoice_pdf
+
+    document = await _open(session, token)
+    if isinstance(document, Response):
+        return document
+    stored = await store_invoice_pdf(session, document)
+    pdf = confined_file(get_settings().pdf_dir, Path(stored).name)
+    if pdf is None or not pdf.is_file():
+        return _not_found()
+    name = sanitize_filename_component(document.invoice_number, document.document_type)
+    return FileResponse(
+        pdf, media_type="application/pdf", filename=f"{name}.pdf", headers=_PRIVATE_HEADERS
+    )
+
+
+@router.get("/pay/{token}/checkout")
+@limiter.limit("30/minute")
+async def client_checkout(
+    request: Request, token: str, session: AsyncSession = Depends(get_session)
+):
     """Send the client to a fresh Stripe checkout for what is still owed."""
-    invoice = None
-    if token:
-        invoice = (
-            await session.execute(
-                select(Invoice).where(
-                    Invoice.payment_link_id == token,
-                    Invoice.deleted_at.is_(None),
-                    Invoice.document_type == "invoice",
-                )
-            )
-        ).scalar_one_or_none()
-    if invoice is None:
-        return _page(
-            "Payment link not found",
-            "This payment link is not valid. Please contact the sender of the invoice.",
-            status_code=404,
-        )
-
+    invoice = await _open(session, token)
+    if isinstance(invoice, Response):
+        return invoice
     profile = await BusinessProfile.get_or_create(session)
-    sender = profile.business_name or profile.name or "the sender"
-    title = f"Invoice {invoice.invoice_number}"
-
-    if result == "paid":
-        if invoice.amount_due <= 0:
-            return _page(title, f"Thank you. Your payment to {sender} was received.")
-        # Stripe redirects here before its webhook arrives, and a bank debit can take
-        # days or fail. No pay button: the client could pay twice.
-        return _page(
-            title,
-            f"Thank you. Your payment was submitted. {sender} will confirm once it clears.",
-        )
-    if invoice.status == "cancelled":
-        return _page(title, f"This invoice was cancelled. Please contact {sender}.")
-    if invoice.amount_due <= 0:
-        return _page(title, "This invoice is paid in full. Thank you.")
-
-    due = format_currency(invoice.amount_due, invoice.currency_code)
-    if result == "cancelled":
-        # A plain link back here, not an automatic redirect: the client chose to leave.
-        return _page(
-            title,
-            f"Payment was cancelled. {due} is still due.",
-            action=f'<a class="button" href="{escape(request.url.path)}">Pay {escape(due)}</a>',
-        )
-
     base_url = profile.app_base_url or get_settings().app_base_url or ""
-    if not profile.payments_enabled or not base_url:
-        return _page(title, f"Online payment is not available. Please contact {sender}.")
+    if not takes_online_payment(profile, invoice) or not base_url:
+        # Paid, cancelled or switched off since the page was opened. The page says which.
+        return _back_to_page(token)
     try:
         link = await create_payment_link(
             profile,
@@ -110,10 +175,69 @@ async def pay_invoice(
             customer_email=await invoice_recipient(session, invoice),
         )
     except StripeError:
-        logger.warning("Pay page could not start a checkout for invoice %s", invoice.id)
-        return _page(
-            title,
-            f"Online payment is unavailable right now. Please try again later or contact {sender}.",
-            status_code=503,
-        )
-    return RedirectResponse(link["url"], status_code=303)
+        logger.warning("Client page could not start a checkout for invoice %s", invoice.id)
+        return _page(await render_document(session, invoice, result="unavailable"), status_code=503)
+    return RedirectResponse(link["url"], status_code=303, headers=_PRIVATE_HEADERS)
+
+
+async def _answer(
+    session: AsyncSession,
+    token: str,
+    response: str,
+    terms: str,
+    *,
+    name: str | None = None,
+    reason: str | None = None,
+) -> Response:
+    quote = await _open(session, token)
+    if isinstance(quote, Response):
+        return quote
+    if quote.document_type != "quote":
+        return _back_to_page(token)
+    quote_id = quote.id
+    outcome = await record_response(session, quote, response, terms, name=name, reason=reason)
+    if outcome != "recorded":
+        return _back_to_page(token, "changed" if outcome == "changed" else None)
+    # After the response has gone out: a slow mail server is not the client's problem.
+    notify = BackgroundTask(notify_owner, quote_id, response, name=name, reason=reason)
+    return _back_to_page(token, "answered", background=notify)
+
+
+# POST only. Mail scanners and link previews follow every GET, and one of those must
+# never be able to accept a quote.
+@router.post("/pay/{token}/accept")
+@limiter.limit("10/minute")
+async def accept_quote(
+    request: Request,
+    token: str,
+    name: str = Form("", max_length=255),
+    terms: str = Form("", max_length=64),
+    session: AsyncSession = Depends(get_session),
+):
+    """Accept a quote in the client's name."""
+    # One line of printable text: it goes into an email subject.
+    name = " ".join("".join(c if c.isprintable() else " " for c in name).split())
+    if not name:
+        document = await _open(session, token)
+        return document if isinstance(document, Response) else _back_to_page(token, "name")
+    return await _answer(session, token, ACCEPTED, terms, name=name)
+
+
+@router.post("/pay/{token}/decline")
+@limiter.limit("10/minute")
+async def decline_quote(
+    request: Request,
+    token: str,
+    # The field allows 1000; line breaks arrive as two characters each.
+    reason: str = Form("", max_length=2000),
+    terms: str = Form("", max_length=64),
+    session: AsyncSession = Depends(get_session),
+):
+    """Decline a quote, with a reason if the client gives one."""
+    return await _answer(session, token, DECLINED, terms, reason=reason.strip() or None)
+
+
+@router.get("/pay/{path:path}")
+def unknown_page(path: str) -> HTMLResponse:
+    """Keep the app's login screen from answering for a damaged link."""
+    return _not_found()

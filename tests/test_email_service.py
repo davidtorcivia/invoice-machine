@@ -246,24 +246,30 @@ class TestExpandTemplate:
         assert summary() == (
             "Amount due: $600.00 of $1,000.00\n"
             "Due Date: February 15, 2025\n"
-            "Pay online: https://inv.example/pay/t"
+            "View and pay online: https://inv.example/pay/t"
         )
 
-        # Turned off since: the link no longer works.
+        # Turned off since: the page still opens, but nobody can pay on it.
         mock_profile.payments_enabled = 0
-        assert "Pay online" not in summary()
+        assert "\nView online: https://inv.example/pay/t" in summary()
         mock_profile.payments_enabled = 1
 
         mock_invoice.amount_paid = Decimal("1000.00")
         mock_invoice.amount_due = Decimal("0.00")
-        assert summary() == "Paid in full: $1,000.00"
+        assert summary() == ("Paid in full: $1,000.00\nView online: https://inv.example/pay/t")
 
         mock_invoice.status = "cancelled"
         assert "No payment is due" in summary()
 
         mock_invoice.status = "sent"
         mock_invoice.document_type = "quote"
-        assert summary() == "Amount: $1,000.00\nValid until: February 15, 2025"
+        mock_invoice.quote_response = None
+        assert summary() == (
+            "Amount: $1,000.00\nValid until: February 15, 2025\n"
+            "View and respond online: https://inv.example/pay/t"
+        )
+        mock_invoice.quote_response = "accepted"
+        assert "\nView online: " in summary()
 
     def test_expand_missing_due_date(self, mock_invoice, mock_profile):
         mock_invoice.due_date = None
@@ -913,7 +919,7 @@ class TestDeliveryRecord:
         await send_invoice_email(db_session, invoice_with_client.id)
 
         assert smtp.rendered[0].startswith("https://inv.example/pay/")
-        assert f"Pay online: {smtp.rendered[0]}" in smtp.sent[0].body
+        assert f"View and pay online: {smtp.rendered[0]}" in smtp.sent[0].body
         assert stripe.await_count == 0
 
     @pytest.mark.asyncio
@@ -934,7 +940,7 @@ class TestDeliveryRecord:
 
         assert result["success"] is True
         assert smtp.rendered == [None]
-        assert "Pay online" not in smtp.sent[0].body
+        assert "online" not in smtp.sent[0].body
 
     @pytest.mark.asyncio
     async def test_send_reminder_now_marks_what_has_elapsed(

@@ -10,6 +10,7 @@ from starlette.responses import Response as StarletteResponse
 # Imported for their side effect: registering @mcp.tool/resource/prompt objects.
 from . import (  # noqa: F401
     analytics_tools,
+    client_link_tools,
     client_tools,
     document_tools,
     email_tools,

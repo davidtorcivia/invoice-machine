@@ -135,6 +135,10 @@ class InvoiceOut(_Out):
     base_currency_code: str | None = None
     converted_from_invoice_id: int | None = None
     converted_to_invoice_id: int | None = None
+    # The client's answer to a quote, "accepted" or "declined"; null while there is none.
+    quote_response: str | None = None
+    quote_responded_at: str | None = None
+    quote_responded_name: str | None = None
     payment_link_url: str | None = None
     payment_link_created_at: str | None = None
     last_reminder_sent_at: str | None = None

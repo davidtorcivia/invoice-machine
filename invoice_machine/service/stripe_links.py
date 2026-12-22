@@ -1,4 +1,4 @@
-"""Stripe hosted payment links for invoices.
+"""Client links for invoices and quotes, and Stripe payments for invoices.
 
 Implemented against Stripe's REST API directly rather than the SDK: this app has
 a deliberately small dependency set, and the surface used here is two calls plus
@@ -6,9 +6,10 @@ webhook signature verification.
 
 Design notes:
 - The link printed on PDFs and emails is this app's ``/pay/<token>`` page, which
-  creates a Checkout Session for the *outstanding* balance when the client
-  clicks. Stripe expires a session within 24 hours, so a session URL can never
-  be the shared link, and a partially paid invoice charges only what is left.
+  shows the document and creates a Checkout Session for the *outstanding* balance
+  when the client clicks Pay. Stripe expires a session within 24 hours, so a
+  session URL can never be the shared link, and a partially paid invoice charges
+  only what is left.
 - ``payment_method_types`` is never sent, which leaves Stripe's dynamic payment
   methods enabled — the methods shown are controlled from the Stripe Dashboard.
 - The API key is stored encrypted and never logged or returned to the client.
@@ -28,11 +29,12 @@ from decimal import Decimal
 from urllib.parse import urlparse
 
 import httpx
+from sqlalchemy import literal, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from invoice_machine.config import get_settings
 from invoice_machine.database import BusinessProfile, Invoice
-from invoice_machine.service.common import currency_exponent
+from invoice_machine.service.common import currency_exponent, takes_online_payment
 from invoice_machine.service.reminders import business_now, business_zone
 from invoice_machine.utils import utc_now
 
@@ -133,12 +135,27 @@ def _raise_for_stripe_error(response: httpx.Response) -> None:
 
 
 def pay_page_url(base_url: str, token: str) -> str:
-    """The shareable link for an invoice; it outlives any one Checkout Session."""
+    """The shareable link for a document; it outlives any one Checkout Session."""
     return f"{base_url.rstrip('/')}/pay/{token}"
 
 
-def _pay_link_base_url(profile: BusinessProfile, invoice: Invoice) -> str:
-    """The base URL for this invoice's pay link, or ValueError saying why it has none."""
+def client_link_base_url(profile: BusinessProfile) -> str:
+    """The address client links start with, or ValueError when clients could not reach it.
+
+    A loopback address is the unconfigured default; a link to it would be dead in the
+    client's inbox.
+    """
+    base_url = (profile.app_base_url or get_settings().app_base_url or "").rstrip("/")
+    if not base_url.startswith(("https://", "http://")) or _is_loopback_url(base_url):
+        raise ValueError(
+            "Set the app base URL first (Settings, MCP Integration, Application URL). "
+            "It has to be an address your clients can open."
+        )
+    return base_url
+
+
+def _require_payable(profile: BusinessProfile, invoice: Invoice) -> None:
+    """Raise ValueError saying why this document cannot be paid online."""
     if invoice.document_type == "quote":
         # A quote is a proposal, not a bill; the checkout flow, PDF and email all
         # treat it that way already. Refuse here rather than collect money that
@@ -155,13 +172,6 @@ def _pay_link_base_url(profile: BusinessProfile, invoice: Invoice) -> str:
     if invoice.amount_due <= 0:
         raise ValueError("Invoice has no outstanding balance")
 
-    base_url = (profile.app_base_url or get_settings().app_base_url or "").rstrip("/")
-    if not base_url.startswith(("https://", "http://")):
-        raise ValueError(
-            "Set the app base URL in settings first: the link points back to this app."
-        )
-    return base_url
-
 
 def _is_loopback_url(url: str) -> bool:
     """Whether the URL works only on the machine the app runs on."""
@@ -176,7 +186,7 @@ def _is_loopback_url(url: str) -> bool:
 
 
 async def _store_pay_link(session: AsyncSession, invoice: Invoice, base_url: str) -> str:
-    """Save the invoice's permanent link, keeping its token when only the base URL moved."""
+    """Save the document's permanent link, keeping its token when only the base URL moved."""
     if not invoice.payment_link_id:
         invoice.payment_link_id = secrets.token_urlsafe(24)
     url = pay_page_url(base_url, invoice.payment_link_id)
@@ -191,17 +201,21 @@ async def _store_pay_link(session: AsyncSession, invoice: Invoice, base_url: str
 async def ensure_payment_link(
     session: AsyncSession, profile: BusinessProfile, invoice: Invoice
 ) -> str | None:
-    """Give an invoice about to be emailed its pay link; None when it cannot have one.
+    """Give a document about to be emailed its client link; None when it gets none.
 
-    Stripe is not called: the pay page opens a checkout when the client clicks, and
-    an outage there must not stop the invoice going out. A loopback base URL is the
-    unconfigured default, and a link to it would be dead in the client's inbox.
+    It gets one when the client could pay there, or when the owner gives every document
+    a page. Stripe is not called: the page opens a checkout when the client clicks, and
+    an outage there must not stop the invoice going out.
     """
-    try:
-        base_url = _pay_link_base_url(profile, invoice)
-    except ValueError:
+    if not (
+        invoice.payment_link_id
+        or profile.client_links_enabled
+        or takes_online_payment(profile, invoice)
+    ):
         return None
-    if _is_loopback_url(base_url):
+    try:
+        base_url = client_link_base_url(profile)
+    except ValueError:
         return None
     return await _store_pay_link(session, invoice, base_url)
 
@@ -214,12 +228,56 @@ async def create_invoice_payment_link(
     Raises ValueError when the invoice cannot have a link and StripeError when
     Stripe refuses the checkout.
     """
-    base_url = _pay_link_base_url(profile, invoice)
+    _require_payable(profile, invoice)
+    base_url = client_link_base_url(profile)
     if not invoice.payment_link_id:
         invoice.payment_link_id = secrets.token_urlsafe(24)
     # One session now so a Stripe misconfiguration shows up here, not to the client.
     await create_payment_link(profile, invoice, base_url)
     return await _store_pay_link(session, invoice, base_url)
+
+
+async def create_client_link(
+    session: AsyncSession, profile: BusinessProfile, invoice: Invoice, *, replace: bool = False
+) -> dict:
+    """Give an invoice or quote its client link, or with ``replace`` a new one.
+
+    Works whatever the settings say: they decide which documents get a link on their
+    own. Returns the link and whether the client can pay there. A Stripe problem is a
+    ``warning`` rather than an error, because the page is useful without it. Raises
+    ValueError when there is no base URL clients can reach.
+    """
+    base_url = client_link_base_url(profile)
+    can_pay = takes_online_payment(profile, invoice)
+    warning = None
+    if replace or not invoice.payment_link_id:
+        invoice.payment_link_id = secrets.token_urlsafe(24)
+        if can_pay:
+            # Try a checkout now, so a misconfiguration reaches the owner, not the client.
+            try:
+                await create_payment_link(profile, invoice, base_url)
+            except StripeError as exc:
+                warning = f"Clients can open the page but not pay on it: {exc}"
+    url = await _store_pay_link(session, invoice, base_url)
+    return {"invoice_id": invoice.id, "url": url, "can_pay": can_pay, "warning": warning}
+
+
+async def repoint_client_links(session: AsyncSession, profile: BusinessProfile) -> None:
+    """Move every stored link to the current base URL after a domain change.
+
+    The tokens stay. Touching updated_at is wanted here: the PDFs print the old address.
+    """
+    try:
+        base_url = client_link_base_url(profile)
+    except ValueError:
+        return
+    url = literal(pay_page_url(base_url, "")) + Invoice.payment_link_id
+    await session.execute(
+        update(Invoice)
+        .where(Invoice.payment_link_id.is_not(None), Invoice.payment_link_url != url)
+        .values(payment_link_url=url)
+        .execution_options(synchronize_session=False)
+    )
 
 
 def _checkout_email(address: str | None) -> str | None:

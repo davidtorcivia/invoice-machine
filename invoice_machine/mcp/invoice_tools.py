@@ -96,9 +96,11 @@ async def get_invoice(invoice_id: int) -> InvoiceOut:
 async def get_invoice_activity(invoice_id: int) -> list[dict]:
     """
     Get what happened to an invoice or quote, newest first: created, emailed (to whom),
-    failed emails (with the reason), reminders, link opens, payments, status changes.
+    failed emails (with the reason), reminders, link opens, a client's answer to a quote
+    (with the name, reason and total), payments, status changes.
 
-    "emailed" means the mail server accepted the message, not that it was read.
+    "emailed" means the mail server accepted the message, not that it was read, and
+    "link_opened" may be a mail scanner rather than a person.
     Invoices sent before this history existed show no email entry, so a missing
     entry on an old invoice does not prove it was never sent.
     """

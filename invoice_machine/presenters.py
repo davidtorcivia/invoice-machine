@@ -167,6 +167,7 @@ def serialize_business_profile(
         "payment_methods": payment_methods,
         "theme_preference": profile.theme_preference,
         "app_base_url": profile.app_base_url,
+        "client_links_enabled": bool(profile.client_links_enabled),
         "default_tax_enabled": bool(getattr(profile, "default_tax_enabled", 0)),
         "default_tax_rate": (
             str(getattr(profile, "default_tax_rate", 0))

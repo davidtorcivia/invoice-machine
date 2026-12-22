@@ -21,6 +21,7 @@ from invoice_machine.api import (
     api_keys,
     auth,
     backup,
+    client_links,
     clients,
     email,
     email_templates,
@@ -92,6 +93,7 @@ app.include_router(profile.router)
 app.include_router(api_keys.router)
 app.include_router(clients.router)
 app.include_router(invoices.router)
+app.include_router(client_links.router)
 app.include_router(trash.router)
 app.include_router(backup.router)
 app.include_router(recurring.router)

@@ -75,6 +75,21 @@ def is_overdue(invoice: Invoice, today: date) -> bool:
     )
 
 
+def takes_online_payment(profile: BusinessProfile, invoice: Invoice) -> bool:
+    """Whether the client can pay this by card: payments on, an invoice, something owed.
+
+    The page, the PDF and the email all ask here, so none of them offers a payment the
+    others refuse. A quote is not a bill, and money paid on a cancelled or settled
+    invoice would have to be refunded.
+    """
+    return bool(
+        profile.payments_enabled
+        and invoice.document_type != "quote"
+        and invoice.status != "cancelled"
+        and invoice.amount_due > 0
+    )
+
+
 def quantize_money(amount: Decimal | float | int | str) -> Decimal:
     """Round a monetary amount to 2 decimal places (ROUND_HALF_UP)."""
     return Decimal(str(amount)).quantize(CENTS, rounding=ROUND_HALF_UP)

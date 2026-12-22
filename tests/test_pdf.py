@@ -613,6 +613,7 @@ def _document_html(*, items=None, business=None, **fields) -> str:
         name="Vale Studio",
         email="hello@vale.example",
         default_payment_instructions="Wire to First Bank",
+        payments_enabled=1,
         **(business or {}),
     )
     values = {

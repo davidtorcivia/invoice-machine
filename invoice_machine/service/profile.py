@@ -34,6 +34,7 @@ class BusinessProfileUpdate(BaseModel):
     payment_methods: str | None = Field(None, max_length=10000)  # JSON string
     theme_preference: str | None = Field(None, pattern="^(system|light|dark)$")
     app_base_url: str | None = Field(None, max_length=500)
+    client_links_enabled: bool | None = None
     # Bounded Decimal, not a free-form string: the rate reaches a DECIMAL column
     # and is applied to every subsequently created invoice.
     default_tax_enabled: bool | None = None

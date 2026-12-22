@@ -323,11 +323,25 @@ DELETE /api/payments/{payment_id}
 ```
 Returns `204`. An invoice this leaves short goes back to `sent` or `overdue`.
 
+### Create a client link
+```
+POST /api/invoices/{id}/client-link
+```
+A private web page for an invoice or quote. The client needs no login to read it, download the PDF, pay by card (when online payments are on), or accept or decline a quote. Returns `{"invoice_id": 1, "url": "...", "can_pay": true, "warning": null}`; repeating the call returns the same link, which is also the document's `payment_link_url`. A draft shows "not available yet" until it is emailed or marked as sent. Returns `400` when the app base URL is not one clients can reach.
+
+A client's answer is on the quote as `quote_response` (`accepted` or `declined`), `quote_responded_name` and `quote_responded_at`; the reason and the total they agreed to are in `GET /api/invoices/{id}/events`. Changing the quote's lines or tax withdraws the answer. Accepting does not convert the quote.
+
+### Replace a client link
+```
+POST /api/invoices/{id}/client-link/replace
+```
+For a link that reached the wrong person. Same response. The old link stops working at once, also in emails and PDFs already sent, so confirm with the user first.
+
 ### Create an online payment link
 ```
 POST /api/invoices/{id}/payment-link
 ```
-Returns `{"invoice_id": 1, "payment_link_url": "...", "amount_due": "500.00", "currency_code": "USD", "provider": "stripe"}`. The link is permanent: repeating the call returns the same one, and it always charges the current balance.
+The client link again, but refused unless the invoice can be paid online right now. Returns `{"invoice_id": 1, "payment_link_url": "...", "amount_due": "500.00", "currency_code": "USD", "provider": "stripe"}`. The link is permanent: repeating the call returns the same one, and it always charges the current balance.
 
 Online payments must be turned on in the web UI, which bot keys cannot do. Returns `400` when they are off, for a quote or cancelled invoice, and when nothing is owed.
 
@@ -383,7 +397,7 @@ Returns the expanded subject and body without sending.
 GET /api/settings/email-templates
 ```
 Returns current templates, defaults, and available placeholders:
-`{invoice_number}`, `{quote_number}`, `{document_type}`, `{client_name}`, `{client_business_name}`, `{client_email}`, `{total}`, `{amount}`, `{subtotal}`, `{due_date}`, `{issue_date}`, `{your_name}`, `{business_name}`.
+`{invoice_number}`, `{quote_number}`, `{document_type}`, `{client_name}`, `{client_business_name}`, `{client_email}`, `{total}`, `{amount}`, `{subtotal}`, `{due_date}`, `{issue_date}`, `{your_name}`, `{business_name}`, `{payment_summary}`, `{document_link}`, `{payment_link}` (blank unless the client can pay there).
 
 ### Update email templates
 ```

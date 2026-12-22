@@ -682,14 +682,14 @@
         </div>
 
         <!-- Payment Instructions & Notes -->
-        {% if payment_instructions or payment_link_url %}
+        {% if payment_instructions or document_link_url %}
         <div class="info-block payment">
-            <div class="info-title">{{ 'Payment Details' if payment_instructions else 'Pay Online' }}</div>
+            <div class="info-title">{{ 'Payment Details' if payment_instructions else 'Pay Online' if pays_online else 'View Online' }}</div>
             {% if payment_instructions %}
             <div class="info-text">{{ payment_instructions }}</div>
             {% endif %}
-            {% if payment_link_url %}
-            <a href="{{ payment_link_url }}" class="pay-link">Pay this invoice online</a>
+            {% if document_link_url %}
+            <a href="{{ document_link_url }}" class="pay-link">{{ 'Pay' if pays_online else 'View' }} this {{ 'quote' if is_quote else 'invoice' }} online</a>
             {% endif %}
         </div>
         {% endif %}
