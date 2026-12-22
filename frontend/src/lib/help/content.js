@@ -124,7 +124,7 @@ export const helpSections = [
 <ol>
   <li>In Stripe, create a <strong>restricted API key</strong> with write access to Checkout Sessions</li>
   <li>Paste it into <strong>Settings</strong> &gt; <strong>Online payments</strong> and enable payments</li>
-  <li>In Stripe, add a webhook pointing at the URL shown in that settings panel, subscribed to <code>checkout.session.completed</code></li>
+  <li>In Stripe, add a webhook pointing at the URL shown in that settings panel, subscribed to <code>checkout.session.completed</code> and <code>checkout.session.async_payment_succeeded</code>. Bank debits and other payments that take days to clear are only reported by the second one</li>
   <li>Paste the webhook signing secret back into Settings</li>
 </ol>
 <p class="note"><strong>Why a restricted key:</strong> it can create checkouts and nothing else, so a leaked value cannot move money or read your customer list. Both the key and the signing secret are encrypted before they are stored and are never shown again.</p>
@@ -278,6 +278,7 @@ export const helpSections = [
 <ul>
   <li>Invoiced, received, outstanding, and overdue for the selected year</li>
   <li>Invoiced goes by issue date; received goes by the day each payment arrived, part payments included</li>
+  <li>Received leaves out payments on cancelled, draft, and trashed invoices. If you keep a deposit on a cancelled invoice, add it yourself. The payments CSV lists payments on cancelled and draft invoices, so its total can be higher</li>
   <li>Breakdown by month, quarter, or year</li>
 </ul>
 <h3>Accounts Receivable</h3>
@@ -367,9 +368,10 @@ export const helpSections = [
 <p>The older SSE endpoint at <code>/mcp/sse</code> still works for existing configs, but it is deprecated in the MCP spec — point new clients at <code>/mcp</code>.</p>
 <h3>What Claude Can and Cannot Do On Its Own</h3>
 <p>Every tool is labelled so Claude knows which are safe lookups and which change something. Reading invoices, listing clients and running reports change nothing. Creating, editing and deleting are marked as changes, and anything that leaves the app — sending an email, testing your SMTP connection — is marked as reaching the outside world.</p>
-<p>Two actions <strong>ask you first</strong>, because they cannot be undone:</p>
+<p>Three actions <strong>ask you first</strong>, because they cannot be undone:</p>
 <ul>
   <li>Emailing an invoice to a client</li>
+  <li>Sending a payment reminder</li>
   <li>Triggering a recurring schedule early</li>
 </ul>
 <p>The confirmation names the actual recipient or schedule, and saying no stops it. If your client does not support these prompts, nothing breaks — it falls back to its own approval flow.</p>

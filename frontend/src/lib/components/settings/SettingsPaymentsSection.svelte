@@ -103,7 +103,9 @@
       </div>
       <p class="hint">
         Add this URL in Stripe under Developers, Webhooks, and subscribe it to
-        <code>checkout.session.completed</code>.
+        <code>checkout.session.completed</code> and
+        <code>checkout.session.async_payment_succeeded</code>. The second one reports bank
+        debits and other payments that take days to clear.
       </p>
     </div>
   {/if}
