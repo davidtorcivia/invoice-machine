@@ -33,6 +33,7 @@ async def record_event(
     session: AsyncSession,
     invoice_id: int,
     event_type: str,
+    /,
     *,
     created_at: datetime | None = None,
     **detail: Any,
@@ -40,7 +41,8 @@ async def record_event(
     """Append an event in the caller's transaction; the caller commits.
 
     A Core INSERT, so the invoice row is untouched: bumping its updated_at would mark
-    the PDF stale each time a client opened the link.
+    the PDF stale each time a client opened the link. Positional-only so a detail may
+    itself be called invoice_id.
     """
     kept = {key: value for key, value in detail.items() if value is not None}
     await session.execute(

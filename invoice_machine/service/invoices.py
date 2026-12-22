@@ -1,11 +1,11 @@
 """Invoice-related service operations."""
 
+import json
 from datetime import date
 from decimal import Decimal
-from typing import Any, cast
+from typing import Any
 
-from sqlalchemy import and_, asc, desc, func, select, update
-from sqlalchemy.engine import CursorResult
+from sqlalchemy import and_, asc, delete, desc, func, not_, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
@@ -17,36 +17,93 @@ from invoice_machine.service.common import (
     is_auto_invoice_number,
     line_item_total,
     normalize_line_items,
+    normalize_tax_rate,
+    normalize_unit_price,
+    past_due_expr,
     quantize_money,
     quantize_quantity,
     recalculate_invoice_totals,
+    resolve_currency,
     resolve_exchange_rate,
     resolve_payment_terms,
     snapshot_client_info,
     validate_document_fields,
 )
-from invoice_machine.service.payments import recalculate_invoice_payments
-from invoice_machine.service.reminders import business_now
+from invoice_machine.service.events import (
+    CONVERTED,
+    CREATED,
+    PAYMENT_DELETED,
+    PAYMENT_RECORDED,
+    STATUS_CHANGED,
+    record_event,
+)
+from invoice_machine.service.payments import (
+    paid_at_for,
+    recalculate_invoice_payments,
+    record_payment_event,
+)
+from invoice_machine.service.reminders import business_today
 from invoice_machine.utils import normalize_invoice_number_override, utc_now
 
 _MARKED_PAID_NOTE = "Marked paid"
 _MARKED_PAID_METHOD = "system_mark_paid"
 
 
-async def _sync_invoice_money(session: AsyncSession, invoice: Invoice) -> None:
-    """Recompute totals; resync paid/sent only when a payment ledger exists."""
+async def _marked_paid_rows(session: AsyncSession, invoice: Invoice) -> list[Payment]:
+    """The synthetic mark-paid payments, newest first."""
+    rows = await session.execute(
+        select(Payment)
+        .where(Payment.invoice_id == invoice.id, Payment.method == _MARKED_PAID_METHOD)
+        .order_by(Payment.id.desc())
+    )
+    return list(rows.scalars())
+
+
+async def _lower_marked_paid(session: AsyncSession, invoice: Invoice) -> None:
+    """Shrink mark-paid rows to a lowered total; real payments are never touched.
+
+    A mark-paid row means "settled in full", so money above the new total was never
+    received.
+    """
+    excess = quantize_money(invoice.amount_paid or 0) - quantize_money(invoice.total or 0)
+    if excess <= 0:
+        return
+    for payment in await _marked_paid_rows(session, invoice):
+        cut = min(excess, quantize_money(payment.amount))
+        if cut == quantize_money(payment.amount):
+            await record_payment_event(session, PAYMENT_DELETED, payment)
+            await session.execute(delete(Payment).where(Payment.id == payment.id))
+        else:
+            payment.amount = quantize_money(payment.amount) - cut
+        excess -= cut
+        if excess <= 0:
+            break
+    await session.flush()
+
+
+async def _sync_invoice_money(
+    session: AsyncSession, invoice: Invoice, *, lower_marked_paid: bool = False
+) -> None:
+    """Recompute totals; resync paid/sent only when a payment ledger exists.
+
+    ``lower_marked_paid`` is only safe when every line changes in one call. Saving
+    600+400 as 400+600 one line at a time passes through 800, and a mark-paid row cut
+    to that would leave the invoice 200 short.
+    """
     await recalculate_invoice_totals(session, invoice)
     # An item edit that leaves the totals alone issues no UPDATE, so onupdate never
     # fires; the PDF freshness check needs updated_at to move.
     invoice.updated_at = utc_now()
     if invoice.amount_paid and invoice.amount_paid > 0:
+        if lower_marked_paid:
+            await _lower_marked_paid(session, invoice)
         await recalculate_invoice_payments(session, invoice)
 
 
 async def _drop_marked_paid_placeholder(session: AsyncSession, invoice: Invoice) -> None:
     """Remove the synthetic row written by mark-paid so a revert actually un-pays."""
-    from sqlalchemy import delete
-
+    for payment in await _marked_paid_rows(session, invoice):
+        await record_payment_event(session, PAYMENT_DELETED, payment)
     await session.execute(
         delete(Payment).where(
             Payment.invoice_id == invoice.id,
@@ -214,6 +271,8 @@ def _apply_update_kwargs(invoice: Invoice, kwargs: dict) -> tuple[bool, bool]:
     validate_document_fields(
         kwargs.get("payment_terms_days"), kwargs.get("tax_rate"), kwargs.get("document_type")
     )
+    if kwargs.get("tax_rate") is not None:
+        kwargs = {**kwargs, "tax_rate": normalize_tax_rate(kwargs["tax_rate"])}
     tax_fields_changed = False
     doc_type_changed = False
     for key, value in kwargs.items():
@@ -249,13 +308,23 @@ async def _apply_dates_and_number(
     doc_type_changed: bool,
     client: Client | None,
     business: BusinessProfile,
+    *,
+    terms_requested: bool,
+    due_was_derived: bool,
 ) -> None:
+    today = await business_today(session)
     previous_due = invoice.due_date
     date_changed = False
     if issue_date is not None and issue_date != invoice.issue_date:
         date_changed = True
         invoice.issue_date = issue_date
-        if not due_date:
+        # An agreed due date survives, unless it would now fall before the issue date.
+        if not due_date and (
+            terms_requested
+            or due_was_derived
+            or invoice.due_date is None
+            or invoice.due_date < issue_date
+        ):
             invoice.due_date = calculate_due_date(
                 issue_date, invoice.payment_terms_days, None, client, business
             )
@@ -270,44 +339,86 @@ async def _apply_dates_and_number(
     if due_date:
         invoice.due_date = due_date
 
+    if invoice.due_date == previous_due or invoice.due_date is None:
+        return
+
     # Only a moved due date clears overdue; a status set by hand is left alone.
-    if (
-        invoice.status == "overdue"
-        and invoice.due_date != previous_due
-        and invoice.due_date
-        and invoice.due_date >= business_now(business).date()
-    ):
+    if invoice.status == "overdue" and invoice.due_date >= today:
         invoice.status = "sent"
+
+    # A new due date restarts the reminders. Offsets already behind the new date stay
+    # marked, or the client would get one the moment the date moved.
+    elapsed = (today - invoice.due_date).days
+    still_sent = [offset for offset in invoice.reminders_sent_list if offset <= elapsed]
+    invoice.reminders_sent = json.dumps(still_sent) if still_sent else None
+
+
+async def _lock_invoice(session: AsyncSession, invoice: Invoice) -> None:
+    """Take SQLite's write lock and re-read the row, keeping the caller's pending edits.
+
+    Two overlapping "mark paid" requests otherwise both read the full balance as due
+    and each record a payment for it.
+    """
+    await session.flush()
+    await session.execute(
+        update(Invoice)
+        .where(Invoice.id == invoice.id)
+        # Changes nothing; updated_at is pinned so onupdate does not mark the PDF stale.
+        .values(amount_paid=Invoice.amount_paid, updated_at=Invoice.updated_at)
+        .execution_options(synchronize_session=False)
+    )
+    await session.refresh(invoice)
+
+
+async def _record_status_change(
+    session: AsyncSession, invoice_id: int, previous: str, status: str
+) -> None:
+    if status != previous:
+        # A dict because "from" is a Python keyword.
+        detail: dict[str, Any] = {"from": previous, "to": status}
+        await record_event(session, invoice_id, STATUS_CHANGED, **detail)
 
 
 async def apply_status(session: AsyncSession, invoice: Invoice, status: str) -> None:
+    """Move an invoice to a status at the owner's request, and log the change."""
+    await _lock_invoice(session, invoice)
+    previous = invoice.status
+    await _transition(session, invoice, status)
+    await _record_status_change(session, invoice.id, previous, invoice.status)
+
+
+async def _transition(session: AsyncSession, invoice: Invoice, status: str) -> None:
     valid_statuses = ["draft", "sent", "paid", "overdue", "cancelled"]
     if status not in valid_statuses:
         raise ValueError(f"Invalid status. Must be one of: {valid_statuses}")
     if status == "paid" and getattr(invoice, "document_type", "invoice") == "quote":
         raise ValueError("Cannot mark a quote as paid. Convert it to an invoice first.")
     if status == "paid" and invoice.status != "paid":
+        today = await business_today(session)
         remaining = invoice.amount_due
         if remaining > 0:
-            session.add(
-                Payment(
-                    invoice_id=invoice.id,
-                    amount=remaining,
-                    currency_code=invoice.currency_code,
-                    payment_date=utc_now().date(),
-                    method=_MARKED_PAID_METHOD,
-                    notes=_MARKED_PAID_NOTE,
-                )
+            payment = Payment(
+                invoice_id=invoice.id,
+                amount=remaining,
+                currency_code=invoice.currency_code,
+                payment_date=today,
+                method=_MARKED_PAID_METHOD,
+                notes=_MARKED_PAID_NOTE,
             )
+            session.add(payment)
             await session.flush()
-            await recalculate_invoice_payments(session, invoice)
+            await record_payment_event(session, PAYMENT_RECORDED, payment)
         invoice.status = "paid"
+        # Also with nothing left to add: paid_at must follow the payments on record,
+        # not the day someone clicked. A zero total has no payments to follow.
+        if (invoice.total or 0) > 0:
+            await recalculate_invoice_payments(session, invoice)
         if invoice.paid_at is None:
-            invoice.paid_at = utc_now()
+            invoice.paid_at = paid_at_for(today)
     else:
         if status != "paid" and invoice.status == "paid":
-            invoice.paid_at = None
             await _drop_marked_paid_placeholder(session, invoice)
+            invoice.paid_at = None
         leaving_draft = invoice.status == "draft" and status != "draft"
         invoice.status = status
         # Payments never promote a draft, so settle one paid while still a draft.
@@ -323,13 +434,64 @@ async def _flush_invoice_with_items(
         session.add_all(InvoiceItem(invoice_id=invoice.id, **item) for item in normalized_items)
         await session.flush()
     await recalculate_invoice_totals(session, invoice)
+    await record_event(session, invoice.id, CREATED)
     if commit:
         await session.commit()
     else:
         await session.flush()
 
 
+def _normalize_replacement_items(invoice: Invoice, items: list[dict]) -> list[dict]:
+    """Validate a full replacement list; each result carries the "id" it updates, or None.
+
+    A known line keeps the stored value of any field its entry leaves out, so an
+    omitted unit_type cannot turn hours into units.
+    """
+    stored = {item.id: item for item in invoice.items}
+    ids = [item.get("id") for item in items]
+    known = [item_id for item_id in ids if item_id is not None]
+    for item_id in known:
+        if item_id not in stored:
+            raise ValueError(f"Line item {item_id} is not on this invoice")
+    if len(set(known)) != len(known):
+        raise ValueError("The same line item is listed twice")
+
+    merged = []
+    for item_id, item in zip(ids, items, strict=True):
+        current = stored.get(item_id) if item_id is not None else None
+        defaults = (
+            {
+                "description": current.description,
+                "quantity": current.quantity,
+                "unit_type": current.unit_type,
+                "unit_price": current.unit_price,
+            }
+            if current is not None
+            else {}
+        )
+        merged.append(defaults | {key: value for key, value in item.items() if value is not None})
+    normalized = normalize_line_items(merged, invoice.currency_code)
+    return [{**fields, "id": item_id} for item_id, fields in zip(ids, normalized, strict=True)]
+
+
+async def _replace_items(session: AsyncSession, invoice: Invoice, items: list[dict]) -> None:
+    """Make the invoice's lines exactly ``items``, as _normalize_replacement_items returns them."""
+    stored = {item.id: item for item in invoice.items}
+    for item in items:
+        fields = {key: value for key, value in item.items() if key != "id"}
+        current = stored.pop(item["id"], None)
+        if current is None:
+            session.add(InvoiceItem(invoice_id=invoice.id, **fields))
+        else:
+            for key, value in fields.items():
+                setattr(current, key, value)
+    for dropped in stored.values():
+        await session.delete(dropped)
+    await session.flush()
+
+
 def _invoice_filters(
+    today: date,
     status: str | None,
     document_type: str | None,
     client_id: int | None,
@@ -340,7 +502,13 @@ def _invoice_filters(
     conditions: list[ColumnElement[bool]] = []
     if not include_deleted:
         conditions.append(Invoice.deleted_at.is_(None))
-    if status:
+    # The sweep marks invoices overdue once a day, so between runs the stored status
+    # lags the date. Filter by what is_overdue shows, not by the stored value.
+    if status == "overdue":
+        conditions.append(or_(Invoice.status == "overdue", past_due_expr(today)))
+    elif status == "sent":
+        conditions.extend([Invoice.status == "sent", not_(past_due_expr(today))])
+    elif status:
         conditions.append(Invoice.status == status)
     if document_type:
         conditions.append(Invoice.document_type == document_type)
@@ -410,9 +578,21 @@ class InvoiceService:
         limit: int = 50,
         offset: int = 0,
     ) -> list[Invoice]:
-        """List invoices with filters, sorting, and pagination controls."""
+        """List invoices with filters, sorting, and pagination controls.
+
+        ``status="overdue"`` includes sent invoices already past due, and "sent"
+        leaves them out, whether or not the daily sweep has marked them yet.
+        """
         query = select(Invoice).where(
-            *_invoice_filters(status, document_type, client_id, from_date, to_date, include_deleted)
+            *_invoice_filters(
+                await business_today(session),
+                status,
+                document_type,
+                client_id,
+                from_date,
+                to_date,
+                include_deleted,
+            )
         )
 
         sort_columns = {
@@ -451,7 +631,13 @@ class InvoiceService:
     ) -> tuple[list[Invoice], int]:
         """List invoices with pagination metadata."""
         conditions = _invoice_filters(
-            status, document_type, client_id, from_date, to_date, include_deleted
+            await business_today(session),
+            status,
+            document_type,
+            client_id,
+            from_date,
+            to_date,
+            include_deleted,
         )
         total = int(
             (await session.execute(select(func.count(Invoice.id)).where(*conditions))).scalar() or 0
@@ -495,7 +681,7 @@ class InvoiceService:
         issue_date: date | None = None,
         due_date: date | None = None,
         payment_terms_days: int | None = None,
-        currency_code: str = "USD",
+        currency_code: str | None = None,
         notes: str | None = None,
         items: list[dict] | None = None,
         document_type: str = "invoice",
@@ -509,23 +695,38 @@ class InvoiceService:
         exchange_rate: Decimal | None = None,
         converted_from_invoice_id: int | None = None,
         *,
+        from_stored: bool = False,
         commit: bool = True,
     ) -> Invoice:
-        """Create a new invoice or quote, including optional line items."""
+        """Create a new invoice or quote, including optional line items.
+
+        An omitted currency is the client's, then the business default.
+
+        ``from_stored`` marks prices and currency copied from a saved schedule or
+        quote. They may predate today's input rules, so they are rounded or kept
+        rather than refused: one old price must not stop the nightly run.
+        """
         business = await BusinessProfile.get_or_create(session)
 
         validate_document_fields(payment_terms_days, tax_rate, document_type)
+        tax_rate = normalize_tax_rate(tax_rate)
 
-        client = await session.get(Client, client_id) if client_id else None
-        if client_id and client is None:
+        client = await session.get(Client, client_id) if client_id is not None else None
+        if client_id is not None and client is None:
             raise ValueError(f"Client {client_id} not found")
 
-        invoice_date = issue_date or utc_now().date()
+        try:
+            currency_code = resolve_currency(currency_code, client, business)
+        except ValueError:
+            if not (from_stored and currency_code):
+                raise
+
+        invoice_date = issue_date or await business_today(session)
 
         # Validate/normalize line items up front so a failure doesn't leave a
         # half-built invoice, and so string/float quantities (e.g. from MCP) are
         # coerced rather than crashing mid-build.
-        normalized_items = normalize_line_items(items)
+        normalized_items = normalize_line_items(items, currency_code, round_prices=from_stored)
 
         fields = _invoice_column_values(
             business,
@@ -568,17 +769,37 @@ class InvoiceService:
         due_date: date | None = None,
         status: str | None = None,
         notes: str | None = None,
+        items: list[dict] | None = None,
         **kwargs,
     ) -> Invoice | None:
-        """Update an invoice."""
+        """Update an invoice in one transaction.
+
+        ``items`` is the full list of lines: an entry with an ``id`` updates that
+        line, one without creates a line, and stored lines missing from the list are
+        deleted. None leaves the lines alone.
+        """
         invoice = await InvoiceService.get_invoice(session, invoice_id)
         if not invoice:
             return None
 
+        # Before the lock: creating the profile commits, which would release it.
         business = await BusinessProfile.get_or_create(session)
+        await _lock_invoice(session, invoice)
+
+        replacement = _normalize_replacement_items(invoice, items) if items is not None else None
         original_client_id = invoice.client_id
+        previous_status = invoice.status
+        # Read before the kwargs overwrite the terms.
+        due_was_derived = (
+            invoice.due_date is not None
+            and (invoice.due_date - invoice.issue_date).days == invoice.payment_terms_days
+        )
 
         tax_fields_changed, doc_type_changed = _apply_update_kwargs(invoice, kwargs)
+
+        if kwargs.get("exchange_rate") is not None:
+            # A rate entered now converts into today's base currency.
+            invoice.base_currency_code = business.default_currency_code or "USD"
 
         # Load the client *after* kwargs so a client_id reassignment resolves the
         # new client (for due-date terms and the snapshot below).
@@ -586,17 +807,40 @@ class InvoiceService:
         client_changed = invoice.client_id != original_client_id
 
         await _apply_dates_and_number(
-            session, invoice, issue_date, due_date, doc_type_changed, client, business
+            session,
+            invoice,
+            issue_date,
+            due_date,
+            doc_type_changed,
+            client,
+            business,
+            terms_requested=kwargs.get("payment_terms_days") is not None,
+            due_was_derived=due_was_derived,
         )
+
+        # Read before the flush: a rollback expires the instance and reading
+        # invoice_number afterwards would raise MissingGreenlet.
+        number = invoice.invoice_number
+        try:
+            await session.flush()
+        except IntegrityError as exc:
+            # invoice_number is UNIQUE: a custom number that collides (or an
+            # auto-number regenerated into an existing slot) is caller error, not
+            # a server fault.
+            await session.rollback()
+            raise ValueError(f"Invoice number '{number}' already exists") from exc
 
         # Un-paying drops the mark-paid row before totals move; paying settles the
         # resynced total rather than the old one.
         if status and status != "paid":
-            await apply_status(session, invoice, status)
-        if tax_fields_changed:
-            await _sync_invoice_money(session, invoice)
+            await _transition(session, invoice, status)
+        if replacement is not None:
+            await _replace_items(session, invoice, replacement)
+        if replacement is not None or tax_fields_changed:
+            await _sync_invoice_money(session, invoice, lower_marked_paid=replacement is not None)
         if status == "paid":
-            await apply_status(session, invoice, status)
+            await _transition(session, invoice, status)
+        await _record_status_change(session, invoice.id, previous_status, invoice.status)
 
         if notes is not None:
             invoice.notes = notes
@@ -608,17 +852,7 @@ class InvoiceService:
             snapshot_client_info(client, invoice)
 
         invoice.updated_at = utc_now()
-        # Read before the commit: a rollback expires the instance and reading
-        # invoice_number afterwards would raise MissingGreenlet.
-        number = invoice.invoice_number
-        try:
-            await session.commit()
-        except IntegrityError as exc:
-            # invoice_number is UNIQUE: a custom number that collides (or an
-            # auto-number regenerated into an existing slot) is caller error, not
-            # a server fault.
-            await session.rollback()
-            raise ValueError(f"Invoice number '{number}' already exists") from exc
+        await session.commit()
         await session.refresh(invoice)
         return invoice
 
@@ -660,11 +894,14 @@ class InvoiceService:
             }
             for item in quote.items
         ]
+        # The quote's rate converts into the base currency of its day.
+        base = (await BusinessProfile.get_or_create(session)).default_currency_code or "USD"
+        same_base = (quote.base_currency_code or "").upper() == base.upper()
 
         invoice = await InvoiceService.create_invoice(
             session,
             client_id=quote.client_id,
-            issue_date=issue_date or utc_now().date(),
+            issue_date=issue_date,
             payment_terms_days=(
                 payment_terms_days if payment_terms_days is not None else quote.payment_terms_days
             ),
@@ -681,13 +918,21 @@ class InvoiceService:
             tax_enabled=bool(quote.tax_enabled),
             tax_rate=quote.tax_rate,
             tax_name=quote.tax_name,
-            exchange_rate=quote.exchange_rate,
+            exchange_rate=quote.exchange_rate if same_base else None,
             converted_from_invoice_id=quote.id,
+            from_stored=True,
             commit=False,
         )
 
         quote.converted_to_invoice_id = invoice.id
         quote.updated_at = utc_now()
+        await record_event(
+            session,
+            quote.id,
+            CONVERTED,
+            invoice_id=invoice.id,
+            invoice_number=invoice.invoice_number,
+        )
         await session.commit()
         await session.refresh(invoice)
         return invoice
@@ -732,9 +977,7 @@ class InvoiceService:
         """Add a line item to an invoice. Returns None if the invoice is missing."""
         quantity = quantize_quantity(quantity)
 
-        unit_price = quantize_money(Decimal(str(unit_price)))
-        if unit_price < 0:
-            raise ValueError("Unit price cannot be negative")
+        unit_price = normalize_unit_price(unit_price)
 
         valid_unit_types = ["qty", "hours"]
         if unit_type not in valid_unit_types:
@@ -752,7 +995,7 @@ class InvoiceService:
             quantity=quantity,
             unit_type=unit_type,
             unit_price=unit_price,
-            total=line_item_total(unit_price, quantity),
+            total=line_item_total(unit_price, quantity, invoice.currency_code),
             sort_order=sort_order,
         )
         session.add(item)
@@ -782,8 +1025,8 @@ class InvoiceService:
             return None
         if quantity is not None:
             quantity = quantize_quantity(quantity)
-        if unit_price is not None and Decimal(str(unit_price)) < 0:
-            raise ValueError("Unit price cannot be negative")
+        if unit_price is not None:
+            unit_price = normalize_unit_price(unit_price)
         if unit_type is not None:
             valid_unit_types = ["qty", "hours"]
             if unit_type not in valid_unit_types:
@@ -794,15 +1037,15 @@ class InvoiceService:
         if quantity is not None:
             item.quantity = quantity
         if unit_price is not None:
-            item.unit_price = quantize_money(Decimal(str(unit_price)))
+            item.unit_price = unit_price
         if sort_order is not None:
             item.sort_order = sort_order
         if unit_type is not None:
             item.unit_type = unit_type
 
-        item.total = line_item_total(item.unit_price, item.quantity)
         invoice = await session.get(Invoice, item.invoice_id)
         if invoice is not None:
+            item.total = line_item_total(item.unit_price, item.quantity, invoice.currency_code)
             await _sync_invoice_money(session, invoice)
 
         await session.commit()
@@ -833,22 +1076,18 @@ class InvoiceService:
     @staticmethod
     async def update_overdue_invoices(session: AsyncSession) -> int:
         """Mark sent invoices as overdue when due_date has passed."""
-        today = business_now(await BusinessProfile.get(session)).date()
+        today = await business_today(session)
         result = await session.execute(
             update(Invoice)
-            .where(
-                and_(
-                    Invoice.status == "sent",
-                    Invoice.document_type == "invoice",
-                    Invoice.due_date < today,
-                    Invoice.deleted_at.is_(None),
-                    func.coalesce(Invoice.amount_paid, 0) < Invoice.total,
-                )
-            )
+            .where(past_due_expr(today), Invoice.deleted_at.is_(None))
             .values(status="overdue", updated_at=utc_now())
+            .returning(Invoice.id)
         )
+        marked = list(result.scalars())
+        for invoice_id in marked:
+            await _record_status_change(session, invoice_id, "sent", "overdue")
         await session.commit()
-        return cast(CursorResult[Any], result).rowcount
+        return len(marked)
 
     @staticmethod
     async def bulk_action(

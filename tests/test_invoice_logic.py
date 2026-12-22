@@ -5,6 +5,7 @@ from decimal import Decimal
 
 import pytest
 
+from invoice_machine.database import Invoice, RecurringSchedule
 from invoice_machine.service.invoices import InvoiceService
 from invoice_machine.service.recurring import RecurringService
 
@@ -172,15 +173,39 @@ async def test_unknown_client_is_rejected_without_retrying(db_session, client_re
 
 
 @pytest.mark.asyncio
-async def test_unit_price_is_quantized_so_lines_add_up(db_session, client_record):
+async def test_sub_cent_price_is_refused_everywhere_but_a_stored_schedule(
+    db_session, client_record
+):
+    """10,000 words at $0.085 used to be billed as $900 instead of $850."""
+    fine = [{"description": "x", "quantity": 10000, "unit_price": "0.085"}]
+    with pytest.raises(ValueError, match="2 decimal places"):
+        await InvoiceService.create_invoice(db_session, client_id=client_record.id, items=fine)
+
     inv = await InvoiceService.create_invoice(
-        db_session,
-        client_id=client_record.id,
-        items=[{"description": "x", "quantity": 3, "unit_price": "12.345"}],
+        db_session, client_id=client_record.id, items=_items()
     )
-    item = inv.items[0]
-    assert item.unit_price == Decimal("12.35")
-    assert item.total == Decimal("37.05")
+    with pytest.raises(ValueError, match="2 decimal places"):
+        await InvoiceService.add_item(db_session, inv.id, "x", unit_price="0.085")
+    with pytest.raises(ValueError, match="2 decimal places"):
+        await InvoiceService.update_item(db_session, inv.items[0].id, unit_price="0.085")
+
+    # Saved before finer prices were refused: refusing now would stop the nightly run.
+    schedule = RecurringSchedule(
+        client_id=client_record.id,
+        name="Old",
+        frequency="monthly",
+        currency_code="US$",
+        next_invoice_date=date(2026, 1, 1),
+        line_items='[{"description": "x", "quantity": 3, "unit_price": "12.345"}]',
+    )
+    db_session.add(schedule)
+    await db_session.commit()
+    result = await RecurringService.trigger_schedule(db_session, schedule.id)
+    assert result["success"], result
+    generated = await db_session.get(Invoice, result["invoice_id"])
+    assert generated is not None
+    assert (generated.items[0].unit_price, generated.total) == (Decimal("12.35"), Decimal("37.05"))
+    assert generated.currency_code == "US$"
 
 
 @pytest.mark.asyncio

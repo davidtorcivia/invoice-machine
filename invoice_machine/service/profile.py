@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, field_validator
 from invoice_machine.crypto import encrypt_credential
 from invoice_machine.database import BusinessProfile
 from invoice_machine.email import require_password_for_new_smtp_destination
+from invoice_machine.service.common import normalize_tax_rate
 
 
 class BusinessProfileUpdate(BaseModel):
@@ -38,6 +39,11 @@ class BusinessProfileUpdate(BaseModel):
     default_tax_enabled: bool | None = None
     default_tax_rate: Decimal | None = Field(None, ge=0, le=100)
     default_tax_name: str | None = Field(None, max_length=50)
+
+    @field_validator("default_tax_rate")
+    @classmethod
+    def validate_tax_rate(cls, value: Decimal | None) -> Decimal | None:
+        return normalize_tax_rate(value)
 
     @field_validator("payment_methods")
     @classmethod
@@ -120,6 +126,11 @@ def apply_profile_updates(profile: BusinessProfile, updates: dict) -> None:
     Raises ValueError when the stored SMTP password would be sent somewhere new.
     """
     require_password_for_new_smtp_destination(profile, updates)
+    new_base = updates.get("default_currency_code")
+    if new_base and new_base != profile.default_currency_code:
+        # The saved rates convert into the old currency; used against the new one they
+        # would be captured on every later invoice as if they were right.
+        profile.fx_rates = None
     for key, value in updates.items():
         if value is None and key not in NULLABLE_PROFILE_FIELDS:
             continue

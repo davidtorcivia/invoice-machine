@@ -38,6 +38,42 @@ CENTS = Decimal("0.01")
 # "cancelled" (voided) so neither inflates invoiced/revenue/LTV totals.
 BILLED_STATUSES = ("sent", "paid", "overdue")
 
+# Billed statuses that can still carry a balance the client owes.
+OWED_STATUSES = ("sent", "overdue")
+
+
+def amount_due_expr() -> ColumnElement[Decimal]:
+    """SQL twin of Invoice.amount_due: the balance, not the paper total, never negative."""
+    return func.max(Invoice.total - func.coalesce(Invoice.amount_paid, 0), 0)
+
+
+def past_due_expr(today: date) -> ColumnElement[bool]:
+    """Sent invoices the overdue sweep will mark on its next run.
+
+    The is_not(None) keeps this 0 rather than NULL without a due date, so it can be
+    negated.
+    """
+    return and_(
+        Invoice.status == "sent",
+        Invoice.document_type == "invoice",
+        Invoice.due_date.is_not(None),
+        Invoice.due_date < today,
+        func.coalesce(Invoice.amount_paid, 0) < Invoice.total,
+    )
+
+
+def is_overdue(invoice: Invoice, today: date) -> bool:
+    """Whether to present an invoice as overdue: marked so, or past_due_expr holds."""
+    if invoice.status == "overdue":
+        return True
+    return (
+        invoice.status == "sent"
+        and invoice.document_type == "invoice"
+        and invoice.due_date is not None
+        and invoice.due_date < today
+        and invoice.amount_due > 0
+    )
+
 
 def quantize_money(amount: Decimal | float | int | str) -> Decimal:
     """Round a monetary amount to 2 decimal places (ROUND_HALF_UP)."""
@@ -73,10 +109,12 @@ def round_for_currency(amount: Decimal | float | int | str, currency_code: str |
 
 
 def line_item_total(
-    unit_price: Decimal | float | int | str, quantity: Decimal | float | int | str
+    unit_price: Decimal | float | int | str,
+    quantity: Decimal | float | int | str,
+    currency_code: str | None = None,
 ) -> Decimal:
-    """Compute a line-item total, quantized to cents."""
-    return quantize_money(Decimal(str(unit_price)) * Decimal(str(quantity)))
+    """Compute a line-item total, rounded to what the currency can express."""
+    return round_for_currency(Decimal(str(unit_price)) * Decimal(str(quantity)), currency_code)
 
 
 # Quantities support up to 3 decimal places (e.g. 1.5 hours, 0.25 hours).
@@ -103,27 +141,25 @@ def format_quantity(value: Decimal | float | int | str) -> str:
 VALID_UNIT_TYPES = {"qty", "hours"}
 
 
-def normalize_line_items(items: list[dict] | None) -> list[dict]:
+def normalize_line_items(
+    items: list[dict] | None,
+    currency_code: str | None = None,
+    *,
+    round_prices: bool = False,
+) -> list[dict]:
     """Validate and normalize raw line-item dicts.
 
     Coerces quantity/unit_price (tolerant of str/float from MCP or stored JSON),
-    rejects negative prices and unknown unit types, and computes the quantized
+    rejects negative prices and unknown unit types, and computes the rounded
     line total. Used by both invoice creation and recurring-schedule saves so a
     bad item fails fast at the API boundary instead of poisoning later generation.
+
+    ``round_prices`` is for items saved before sub-cent prices were refused.
     """
     normalized: list[dict] = []
     for index, item_data in enumerate(items or []):
         quantity = quantize_quantity(item_data.get("quantity", 1))
-        raw_price = item_data.get("unit_price", 0)
-        try:
-            unit_price = Decimal(str(raw_price))
-        except (ArithmeticError, ValueError, TypeError):
-            raise ValueError("Unit price must be a number") from None
-        if not unit_price.is_finite():
-            raise ValueError("Unit price must be a finite number")
-        if unit_price < 0:
-            raise ValueError("Unit price cannot be negative")
-        unit_price = quantize_money(unit_price)
+        unit_price = normalize_unit_price(item_data.get("unit_price", 0), round_finer=round_prices)
         unit_type = item_data.get("unit_type", "qty")
         if unit_type not in VALID_UNIT_TYPES:
             raise ValueError(f"Invalid unit type. Must be one of: {sorted(VALID_UNIT_TYPES)}")
@@ -133,7 +169,7 @@ def normalize_line_items(items: list[dict] | None) -> list[dict]:
                 "quantity": quantity,
                 "unit_type": unit_type,
                 "unit_price": unit_price,
-                "total": line_item_total(unit_price, quantity),
+                "total": line_item_total(unit_price, quantity, currency_code),
                 "sort_order": item_data.get("sort_order", index),
             }
         )
@@ -202,7 +238,13 @@ def normalize_tax_rate(value: Decimal | float | int | str | None) -> Decimal | N
     return two_places if two_places == rate else rate.quantize(Decimal("0.001"))
 
 
-def normalize_unit_price(value: Decimal | float | int | str) -> Decimal:
+# Room for rupiah and dong prices, which run to hundreds of millions.
+MAX_UNIT_PRICE = Decimal("1000000000000")
+
+
+def normalize_unit_price(
+    value: Decimal | float | int | str, *, round_finer: bool = False
+) -> Decimal:
     """Validate a unit price: finite, not negative, at most two decimals.
 
     A finer price is refused rather than rounded: 10,000 words at $0.085 would be
@@ -216,9 +258,9 @@ def normalize_unit_price(value: Decimal | float | int | str) -> Decimal:
         raise ValueError("Unit price must be a finite number")
     if price < 0:
         raise ValueError("Unit price cannot be negative")
-    if price >= Decimal("100000000"):
+    if price > MAX_UNIT_PRICE:
         raise ValueError("Unit price is too large")
-    if price != quantize_money(price):
+    if price != quantize_money(price) and not round_finer:
         raise ValueError(
             "Unit price supports at most 2 decimal places. For a finer rate, enter the "
             "line's full amount with a quantity of 1."
@@ -278,7 +320,10 @@ def calculate_due_date(
         return explicit_due_date
 
     terms = resolve_payment_terms(payment_terms_days, client, business)
-    return issue_date + timedelta(days=terms)
+    try:
+        return issue_date + timedelta(days=terms)
+    except OverflowError:
+        raise ValueError("The due date is too far in the future") from None
 
 
 async def recalculate_invoice_totals(session: AsyncSession, invoice: Invoice):
@@ -288,11 +333,16 @@ async def recalculate_invoice_totals(session: AsyncSession, invoice: Invoice):
     )
     item_totals = result.scalars().all()
 
-    subtotal = quantize_money(sum((Decimal(str(total)) for total in item_totals), Decimal("0")))
+    currency = invoice.currency_code
+    subtotal = round_for_currency(
+        sum((Decimal(str(total)) for total in item_totals), Decimal("0")), currency
+    )
     invoice.subtotal = subtotal
 
     if invoice.tax_enabled and invoice.tax_rate and invoice.tax_rate > 0:
-        invoice.tax_amount = quantize_money(subtotal * invoice.tax_rate / Decimal("100"))
+        invoice.tax_amount = round_for_currency(
+            subtotal * invoice.tax_rate / Decimal("100"), currency
+        )
     else:
         invoice.tax_amount = Decimal("0.00")
 

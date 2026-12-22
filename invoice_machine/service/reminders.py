@@ -3,7 +3,8 @@
 Reminders fire on configurable day-offsets relative to an invoice's due date
 (negative = before due, positive = after). Each offset is recorded on the invoice
 once sent, so re-running the sweep — after a restart, a manual trigger, or twice
-in one day — can never re-send the same reminder.
+in one day — can never re-send the same reminder. That holds per due date: moving
+the due date restarts the schedule (see invoices._apply_dates_and_number).
 """
 
 from __future__ import annotations

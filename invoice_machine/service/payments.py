@@ -16,7 +16,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from invoice_machine.database import Invoice, Payment
-from invoice_machine.service.common import quantize_money
+from invoice_machine.service.common import OWED_STATUSES, quantize_money
+from invoice_machine.service.events import PAYMENT_DELETED, PAYMENT_RECORDED, record_event
+from invoice_machine.service.reminders import business_today
 from invoice_machine.utils import utc_now
 
 _UNPAYABLE_STATUSES = ("cancelled",)
@@ -40,12 +42,30 @@ def _coerce_amount(value: Decimal | float | int | str) -> Decimal:
     return amount
 
 
+def paid_at_for(day: date) -> datetime:
+    """Noon UTC keeps the calendar day intact in any business timezone."""
+    return datetime.combine(day, time(12), tzinfo=UTC)
+
+
+async def record_payment_event(session: AsyncSession, event_type: str, payment: Payment) -> None:
+    """Log a payment being recorded or deleted on its invoice's history."""
+    await record_event(
+        session,
+        payment.invoice_id,
+        event_type,
+        amount=quantize_money(payment.amount),
+        currency_code=payment.currency_code,
+        payment_date=payment.payment_date,
+        method=payment.method,
+    )
+
+
 async def recalculate_invoice_payments(session: AsyncSession, invoice: Invoice) -> Invoice:
     """Recompute ``amount_paid`` from the payments table and sync invoice status.
 
     Status rules (deliberately conservative — a payment never resurrects a
     cancelled invoice and never promotes a draft):
-    - fully paid  -> "paid", stamping paid_at with the latest payment date
+    - fully paid  -> "paid", paid_at always following the latest payment date
     - was paid but no longer fully paid -> back to "sent"/"overdue", paid_at cleared
     - partially paid -> status untouched; the balance lives in amount_due
     """
@@ -63,23 +83,17 @@ async def recalculate_invoice_payments(session: AsyncSession, invoice: Invoice) 
     fully_paid = invoice_total > 0 and invoice.amount_paid >= invoice_total
 
     if invoice.status not in _UNPAYABLE_STATUSES:
-        if fully_paid and invoice.status != "paid":
+        if fully_paid:
             if invoice.status != "draft":
                 invoice.status = "paid"
-                # Noon UTC on the payment date keeps the calendar day intact
-                # for month bucketing in any business timezone.
-                invoice.paid_at = (
-                    datetime.combine(latest_payment_date, time(12), tzinfo=UTC)
-                    if latest_payment_date
-                    else utc_now()
-                )
-        elif not fully_paid and invoice.status == "paid":
+                # Restamped even when already paid: correcting a payment's date
+                # has to move the income with it.
+                if latest_payment_date is not None:
+                    invoice.paid_at = paid_at_for(latest_payment_date)
+        elif invoice.status == "paid":
             # Reverted (payment deleted or invoice total raised): fall back to
             # overdue when past due, otherwise sent.
-            from invoice_machine.database import BusinessProfile
-            from invoice_machine.service.reminders import business_now
-
-            today = business_now(await BusinessProfile.get(session)).date()
+            today = await business_today(session)
             invoice.status = "overdue" if invoice.due_date and invoice.due_date < today else "sent"
             invoice.paid_at = None
 
@@ -237,7 +251,7 @@ class PaymentService:
             amount=payment_amount,
             # Snapshot the invoice currency; payments are never cross-currency.
             currency_code=invoice.currency_code,
-            payment_date=payment_date or utc_now().date(),
+            payment_date=payment_date or await business_today(session),
             method=method,
             reference=reference,
             notes=notes,
@@ -267,6 +281,7 @@ class PaymentService:
             raise ValueError(
                 "Payment exceeds the outstanding balance; another payment was recorded"
             )
+        await record_payment_event(session, PAYMENT_RECORDED, payment)
         await session.commit()
         await session.refresh(payment)
         return payment
@@ -337,6 +352,7 @@ class PaymentService:
             return False
 
         invoice_id = payment.invoice_id
+        await record_payment_event(session, PAYMENT_DELETED, payment)
         await session.execute(delete(Payment).where(Payment.id == payment_id))
         await session.flush()
 
@@ -355,7 +371,7 @@ class PaymentService:
         currency — amounts in different currencies are never added together.
         Drafts, quotes, cancelled and fully-paid invoices are excluded.
         """
-        today = as_of or utc_now().date()
+        today = as_of or await business_today(session)
 
         rows = (
             await session.execute(
@@ -372,7 +388,7 @@ class PaymentService:
                 ).where(
                     Invoice.document_type == "invoice",
                     Invoice.deleted_at.is_(None),
-                    Invoice.status.in_(("sent", "overdue")),
+                    Invoice.status.in_(OWED_STATUSES),
                 )
             )
         ).all()
