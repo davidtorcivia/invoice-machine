@@ -229,6 +229,7 @@ class TestCsvExport:
             items=[{"description": "Consulting", "quantity": 2, "unit_price": 250}],
         )
         await PaymentService.record_payment(db_session, invoice.id, amount="100.00")
+        await InvoiceService.update_invoice(db_session, invoice.id, status="sent")
 
         csv_text = await export_csv_text(db_session, "invoices")
         lines = csv_text.strip().splitlines()
