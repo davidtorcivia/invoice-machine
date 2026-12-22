@@ -21,6 +21,7 @@ from sqlalchemy import delete, select, update
 import invoice_machine.database as db
 from invoice_machine import app_runtime, shutdown
 from invoice_machine.database import Invoice, InvoiceEvent, Payment
+from invoice_machine.service.attention import needs_attention
 from invoice_machine.service.email import send_invoice_email
 from invoice_machine.service.events import list_events
 from invoice_machine.service.invoices import InvoiceService
@@ -643,3 +644,41 @@ class TestShutdown:
 def _at_noon(profile):
     """Past the default send hour, whenever the tests run."""
     return utc_now().replace(hour=12)
+
+
+class TestWhatTheOwnerIsTold:
+    @pytest.mark.asyncio
+    async def test_generating_from_a_schedule_names_a_refused_address(
+        self, session, client_record, mail
+    ):
+        client_record.email = "ok@example.com, gone@example.com"
+        await session.commit()
+        mail.refuse = {"gone@example.com"}
+        schedule = await RecurringService.create_schedule(
+            session,
+            client_id=client_record.id,
+            name="Retainer",
+            frequency="monthly",
+            line_items=[{"description": "Retainer", "quantity": 1, "unit_price": "100"}],
+            auto_email_enabled=1,
+        )
+        result = await RecurringService.trigger_schedule(session, schedule.id)
+
+        assert (result["emailed"], result["refused"]) == (True, ["gone@example.com"])
+        assert mail.received[0].to == ["ok@example.com"]
+
+    @pytest.mark.asyncio
+    async def test_moving_the_due_date_clears_a_failed_reminder(
+        self, session, client_record, mail, make
+    ):
+        """The retry button would otherwise chase an invoice that is not due yet."""
+        invoice = await make(late=-2, status="sent")
+        mail.refuse = {client_record.email}
+        assert (await send_reminder_now(session, invoice.id))["success"] is False
+        listed = await needs_attention(session)
+        assert [item["kind"] for item in listed["items"]] == ["email_failed"]
+
+        await InvoiceService.update_invoice(
+            session, invoice.id, due_date=invoice.due_date + timedelta(days=30)
+        )
+        assert (await needs_attention(session))["items"] == []

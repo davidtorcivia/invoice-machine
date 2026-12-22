@@ -110,11 +110,46 @@ Notable changes to Invoice Machine. Format based on
   decimals and adds the invoice history. Stored totals are not recalculated.
   Every PDF is rendered again the next time it is downloaded or emailed, in the
   new layout.
+- **Upgrade notes.** Invoices that were never reminded because their copied
+  client address was missing or unusable (several addresses, for example) are
+  not chased the moment you upgrade. Reminders for them start with the next date
+  in your reminder schedule.
+- Pay links already created on drafts keep working. Those drafts count as sent
+  on the day the link was created.
+- The upgrade rebuilds the invoice search index. A damaged index used to stop it
+  with "database disk image is malformed".
+- **If you take payments through Stripe, add
+  `checkout.session.async_payment_succeeded` to your webhook endpoint** in the
+  Stripe dashboard, next to `checkout.session.completed`. Bank debits and other
+  payments that take days to clear are only confirmed by that event, and were
+  never recorded without it.
+- Reminders for an invoice you marked as sent by hand count from the day you
+  marked it, not from its issue date. An invoice handed over late is no longer
+  chased the same day.
+- The app waits up to 5 minutes for the mail server to accept a message it has
+  fully received. If no answer comes, the history says the message may have been
+  delivered, and neither the hourly retry nor the reminder schedule sends it
+  again. Check with the client before you resend.
+- When the mail server refuses some of a client's addresses, the send result and
+  the invoice's history name the refused ones instead of listing everyone as a
+  recipient.
+- Stopping the app waits up to about 40 seconds for an email that is being sent,
+  so it is recorded and not sent again at the next start. `docker-compose.yml`
+  sets `stop_grace_period: 45s`; add it to your own compose file, because
+  Docker's default is 10 seconds.
+- Removing the default notes from an invoice now removes them from the PDF and
+  the client page as well. Invoices whose notes were emptied in an earlier edit
+  stop printing the default notes too.
+- A recurring schedule can no longer be saved with empty payment terms. They
+  used to be stored as 0 days, so its invoices were due on the day they were
+  issued. Enter 0 if that is what you want.
 - Payment links you have already sent now open the invoice's page, with a button
   to pay, instead of going straight to Stripe.
 - `{payment_link}` is blank when the client cannot pay online, for example when
-  payments are off or the invoice is paid. Use `{document_link}` for a link that
-  is always there.
+  payments are off or the invoice is paid. Use
+  `{document_link}` for a link that does not depend on payment. It is filled in
+  once client links are on in Settings and the Application URL is one clients can
+  reach.
 - Changing the Application URL in Settings updates the links on existing
   invoices and quotes.
 - A link can no longer be created while the Application URL is unset or points
@@ -223,6 +258,54 @@ Notable changes to Invoice Machine. Format based on
 
 ### Fixed
 
+- An open dialog no longer carries over to another invoice or client when you
+  press Back. The send dialog could email one client's invoice to another
+  client, and Record payment could book the amount on the wrong invoice.
+- A Stripe payment that arrives after you marked the invoice paid now replaces
+  the "Marked paid" entry instead of being counted next to it, which doubled
+  that income in Received. Activity shows what was removed.
+- When a client pays online and the payment cannot be recorded, because the
+  invoice was cancelled, moved to the trash or is in another currency, it now
+  appears in the invoice's Activity and at the top of Needs attention. Before,
+  only the server log mentioned it. The item goes away once you record a payment
+  on that invoice, or after 30 days.
+- An online payment on an invoice you had put back to draft marks it as sent and
+  counts as received.
+- Turning off tax on an invoice that was marked paid also lowers the amount
+  recorded as paid.
+- Adding lines to an invoice that was marked paid while empty makes it owed
+  again.
+- A payment and an edit made at the same moment no longer leave an invoice
+  marked paid with money still due.
+- Pausing, editing or triggering a recurring schedule while it catches up on
+  missed periods takes effect at once, as does moving its client to the trash.
+  Before, the remaining invoices were still sent, and a period could be billed
+  twice.
+- Generate now on a due schedule followed by a change of frequency the same day
+  no longer bills that day again.
+- The hourly retry of a failed automatic email skips an invoice you have edited
+  since, and one whose client is in the trash.
+- Marking a draft as paid or cancelled while its email was being sent was undone
+  when the send finished.
+- An invoice changed or paid while it was being emailed kept its old PDF, which
+  was then sent with later emails.
+- A client who paid, or whom you reminded by hand, while the reminder run was in
+  progress could still be sent a reminder for the old balance.
+- A slow response no longer shows one invoice under another's address, opens a
+  reminder dialog on another invoice, or changes the recipient of an email you
+  are about to send.
+- After a send that may or may not have arrived, the activity says the app will
+  not repeat it, and the send dialog warns before you send again.
+- Editing a recurring schedule that was set to charge no tax keeps it that way.
+  Saving any change used to switch it to the client's or default tax setting.
+- Editing or duplicating an invoice without notes of its own shows the default
+  notes it prints.
+- Long links in invoice notes and in the email preview no longer make the page
+  scroll sideways on a phone.
+- Pressing Back while an invoice or client is still being saved no longer pulls
+  you away from the page you went back to.
+- Moving an invoice's due date while a reminder for it was being sent could stop
+  the reminders for the new date.
 - A message refused by the mail server is explained in words instead of a raw
   Python error.
 - Dashboard tiles no longer break amounts across lines on narrow windows.

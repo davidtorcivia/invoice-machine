@@ -20,7 +20,7 @@ Everything runs on a single SQLite file and a single container. No SaaS account,
 - SMTP delivery of invoice PDFs
 - A web page for each invoice and quote, where clients pay, or accept or decline a quote, without an account
 - Automated payment reminders on a schedule you choose
-- A dashboard list of what needs attention: overdue invoices, failed emails, forgotten drafts, and quotes waiting on an answer
+- A dashboard list of what needs attention: payments that could not be recorded, overdue invoices, failed emails, forgotten drafts, and quotes waiting on an answer
 - An activity history on every invoice, including who it was emailed to and when
 - Overdue detection and status updates
 
@@ -123,17 +123,19 @@ Record payments against an invoice from its detail page. Partial payments are fu
 
 The Reports page shows an accounts receivable aging table, bucketing outstanding balances by how far past due they are. Amounts in different currencies are always reported separately.
 
-Revenue has two figures: what has been paid on invoices issued in the period, and what was received in it by payment date. Use the second for cash-basis tax.
+Revenue has two figures: what has been paid on invoices issued in the period, and what was received in it by payment date. Use the second for cash-basis tax. Neither counts payments on cancelled, draft or trashed invoices. If you keep a deposit from a cancelled job, add it by hand; the payments CSV lists the payments on cancelled and draft invoices.
 
 ### Online payments
 
 Settings > Online payments connects a Stripe account so clients can pay by card.
 
 1. Create a [restricted API key](https://docs.stripe.com/keys/restricted-api-keys) in Stripe with write access to Checkout Sessions, and paste it in. A restricted key is strongly preferred over a full secret key, so a leaked value cannot move money or read your customer list.
-2. Add a webhook in Stripe pointing at `https://your-server.com/api/webhooks/stripe`, subscribed to `checkout.session.completed`.
+2. Add a webhook in Stripe pointing at `https://your-server.com/api/webhooks/stripe`, subscribed to `checkout.session.completed` and `checkout.session.async_payment_succeeded`. The second one reports bank debits and other payments that take days to clear.
 3. Paste the webhook signing secret back into Settings.
 
 Then set up [client links](#client-links): payable invoices get a **Pay** button on their page, which opens a fresh Stripe checkout for whatever is still outstanding. Completed payments are recorded automatically. If the app sits behind a login wall, let `/api/webhooks/stripe` through. Webhook requests are rejected unless they carry a valid Stripe signature within a five-minute window, and each checkout is recorded at most once.
+
+If a client pays after you cancelled or deleted the invoice, the app cannot record the payment. It then appears first in **Needs attention** and in the invoice's Activity, so you can refund it in Stripe or restore the invoice and record it. The item goes away once you record a payment on that invoice, or after 30 days.
 
 Which card and wallet types appear at checkout is controlled from your Stripe dashboard.
 
@@ -153,7 +155,7 @@ Accepting a quote records the client's name, the date and the total. It is a rec
 
 Recurring > New Schedule sets up retainers and subscriptions. Choose a client, a frequency (daily, weekly, monthly, quarterly, yearly), and when in the period to bill: a day of the month, a day of the week, which month of the quarter, or which month of the year.
 
-Schedules can carry their own line items, tax, notes, and payment instructions, and can email each generated invoice automatically. Generation runs daily at 02:00 UTC and catches up on any periods missed while the app was down, dating each invoice to its own period. You can also trigger, pause, and resume a schedule by hand. If an automatic email fails, the invoice stays a draft, the failure is recorded in its history, and the app tries again every hour, up to 5 attempts in total.
+Schedules can carry their own line items, tax, notes, and payment instructions, and can email each generated invoice automatically. Generation runs daily at 02:00 UTC and catches up on any periods missed while the app was down, dating each invoice to its own period. You can also trigger, pause, and resume a schedule by hand. If an automatic email fails, the invoice stays a draft, the failure is recorded in its history, and the app tries again every hour, up to 5 attempts in total. It stops trying once you edit the invoice, so you can fix it and send it yourself, and it does not try again when the message may already have been delivered.
 
 ### Email
 
@@ -161,13 +163,13 @@ Settings > Email configures SMTP. Any provider works (Gmail, Fastmail, SendGrid,
 
 Subject and body templates live in Settings > Email templates and accept placeholders including `{invoice_number}`, `{client_name}`, `{total}`, `{amount_due}`, `{due_date}`, `{line_items}`, `{document_link}`, `{payment_link}`, and `{payment_summary}`.
 
-Invoices go to the client's current email address. Separate several addresses with commas.
+Invoices go to the client's current email address. Separate several addresses with commas. If the mail server refuses some of them, the invoice still goes to the others, and its history names the ones that were refused. If the server takes a message but never confirms it, the history says it may have been delivered, and the app does not send it again by itself.
 
 ### Payment reminders
 
 Settings > Payment reminders chases unpaid invoices for you. Pick a schedule as day offsets around the due date, for example three days before, then one, seven, and fourteen days after. The sweep checks every hour and sends when the business timezone reaches the send hour (09:00 local by default), both set on the same page. A send hour missed by a restart or a DST change is caught up later that day.
 
-Each offset is sent at most once per due date, so moving the due date starts the schedule again. Fully paid invoices are never chased, partially paid ones are chased for the balance, and turning reminders on for an already-overdue invoice sends a single current reminder rather than the whole backlog. Offsets whose date had already passed when the client first got the invoice are skipped, so an invoice due on receipt is not chased the same day. To chase one invoice yourself, use **Send reminder** on the invoice page or in the dashboard's Needs attention list. It works whether or not the schedule is on, and asks you to confirm the recipient first.
+Each offset is sent at most once per due date, so moving the due date starts the schedule again. Fully paid invoices are never chased, partially paid ones are chased for the balance, and turning reminders on for an already-overdue invoice sends a single current reminder rather than the whole backlog. Offsets whose date had already passed when the client first got the invoice are skipped, so an invoice due on receipt is not chased the same day. For an invoice you marked as sent by hand, that is the day you marked it. To chase one invoice yourself, use **Send reminder** on the invoice page or in the dashboard's Needs attention list. It works whether or not the schedule is on, and asks you to confirm the recipient first.
 
 ### Multi-currency
 
@@ -419,6 +421,8 @@ services:
     volumes:
       - /var/lib/invoice-machine/data:/app/data
     restart: unless-stopped
+    # Time to finish and record an email that is being sent.
+    stop_grace_period: 45s
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')"]
       interval: 30s
@@ -451,6 +455,8 @@ One worker holds a lock and runs these; the times are UTC unless noted.
 | Expired session cleanup | hourly |
 
 At startup the app first catches up in the background on overdue checks, recurring invoices, reminders and a missed backup.
+
+Stopping the app waits up to about 40 seconds for an email that is being sent. If you start the container with `docker run`, add `--stop-timeout 45`.
 
 ## Development
 

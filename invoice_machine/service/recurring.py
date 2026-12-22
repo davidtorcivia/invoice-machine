@@ -713,6 +713,8 @@ class RecurringService:
                 )
                 if email_result is not None:
                     entry["emailed"] = bool(email_result.get("success"))
+                    if email_result.get("refused"):
+                        entry["refused"] = email_result["refused"]
                     if not email_result.get("success"):
                         entry["email_error"] = email_result.get("error")
                 results.append(entry)
@@ -801,6 +803,8 @@ class RecurringService:
             email_result = await RecurringService._auto_email_invoice(session, schedule, invoice.id)
             if email_result is not None:
                 result["emailed"] = bool(email_result.get("success"))
+                if email_result.get("refused"):
+                    result["refused"] = email_result["refused"]
                 if not email_result.get("success"):
                     result["email_error"] = email_result.get("error")
             return result

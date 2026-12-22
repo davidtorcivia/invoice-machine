@@ -1,4 +1,5 @@
 <script>
+  import { refusedAddresses } from '#lib/invoices/activity.js';
   import { onMount } from 'svelte';
   import { recurringApi, clientsApi, profileApi, emailApi } from '#lib/api.js';
   import { parseJsonArray } from '#lib/json.js';
@@ -180,6 +181,10 @@
       if (result.emailed === false) {
         toast.error(
           `Invoice ${result.invoice_number} was created but not emailed: ${result.email_error || 'the email could not be sent'}`
+        );
+      } else if (refusedAddresses(result)) {
+        toast.error(
+          `Invoice ${result.invoice_number} created and emailed, but the mail server refused ${refusedAddresses(result)}`
         );
       } else {
         toast.success(`Invoice ${result.invoice_number} created${result.emailed ? ' and emailed' : ''}`);
