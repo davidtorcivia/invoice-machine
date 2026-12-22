@@ -96,7 +96,8 @@ export function mapProfileToProfileForm(profile) {
     defaultNotes: profile.default_notes || '',
     defaultPaymentInstructions: profile.default_payment_instructions || '',
     defaultTaxEnabled: profile.default_tax_enabled || false,
-    defaultTaxRate: profile.default_tax_rate || '',
+    // Number() drops padding: 10.00 shows as 10.
+    defaultTaxRate: `${Number(profile.default_tax_rate) || ''}`,
     defaultTaxName: profile.default_tax_name || 'Tax'
   };
 }
@@ -159,23 +160,35 @@ export function buildProfilePayload(form, paymentMethods, appBaseUrl) {
     payment_methods: paymentMethods,
     app_base_url: appBaseUrl || null,
     default_tax_enabled: form.defaultTaxEnabled,
-    default_tax_rate: form.defaultTaxRate || undefined,
+    // The rate cannot be null, so an emptied field means no tax.
+    default_tax_rate: form.defaultTaxRate || 0,
     default_tax_name: form.defaultTaxName || undefined
   };
+}
+
+/**
+ * The server refuses a changed username unless the password is sent again, and a
+ * password without a username is never used, so clearing one clears both.
+ */
+export function removesSmtpPassword(form) {
+  return form.passwordSet && !form.username && !form.password;
 }
 
 export function buildSmtpPayload(form) {
   const data = {
     smtp_enabled: form.enabled,
-    smtp_host: form.host || undefined,
+    // null clears a field; one left out would silently keep its old value.
+    smtp_host: form.host || null,
     smtp_port: Number(form.port) || 587,
-    smtp_username: form.username || undefined,
-    smtp_from_email: form.fromEmail || undefined,
-    smtp_from_name: form.fromName || undefined,
+    smtp_username: form.username || null,
+    smtp_from_email: form.fromEmail || null,
+    smtp_from_name: form.fromName || null,
     smtp_use_tls: form.useTls
   };
   if (form.password) {
     data.smtp_password = form.password;
+  } else if (removesSmtpPassword(form)) {
+    data.smtp_password = null;
   }
   return data;
 }

@@ -22,7 +22,8 @@
     mapBackupSettingsToForm,
     mapProfileToApiAccess,
     mapProfileToProfileForm,
-    mapSmtpSettingsToForm
+    mapSmtpSettingsToForm,
+    removesSmtpPassword
   } from '#lib/settings/forms.js';
   import { auth, toast } from '#lib/stores.js';
   import { countries } from '#lib/data/countries.js';
@@ -213,9 +214,15 @@
   }
 
   async function persistSmtp() {
+    if (smtpForm.enabled && !smtpForm.host.trim()) {
+      throw new Error('Enter an SMTP host, or turn email sending off');
+    }
+    const passwordRemoved = removesSmtpPassword(smtpForm);
     await emailApi.updateSmtpSettings(buildSmtpPayload(smtpForm));
-    smtpForm = { ...smtpForm, passwordSet: !!smtpForm.password || smtpForm.passwordSet, password: '' };
+    const passwordSet = !passwordRemoved && (!!smtpForm.password || smtpForm.passwordSet);
+    smtpForm = { ...smtpForm, passwordSet, password: '' };
     smtpSnapshot = smtpState();
+    if (passwordRemoved) toast.info('The saved SMTP password was removed with the username');
   }
 
   async function persistBackup() {
