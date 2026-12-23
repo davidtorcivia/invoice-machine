@@ -211,6 +211,7 @@ Notable changes to Invoice Machine. Format based on
   one box, and Subtotal prints only when there is tax.
 - PDFs print your business country under your address. The field defaults to
   United States, so check Settings if you are elsewhere and never set it.
+- The Docker image runs Python 3.15.
 - The Docker image includes Inter, DejaVu, WenQuanYi Zen Hei and Noto Color
   Emoji for PDFs, which makes it larger.
 - Picking Paid or Cancelled in the status dropdown, or changing a paid invoice,
