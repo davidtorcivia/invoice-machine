@@ -29,7 +29,7 @@ jobs:
       fail-fast: false
       matrix:
         # The floor declared in pyproject, and a current release.
-        python-version: ["3.11", "3.14"]
+        python-version: ["3.11", "3.15"]
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -49,7 +49,7 @@ jobs:
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       - name: Check the lockfile matches pyproject
-        if: matrix.python-version == '3.14'
+        if: matrix.python-version == '3.15'
         run: uv lock --check
 
       - name: Verify MCP dependency
@@ -73,7 +73,7 @@ jobs:
       - name: Type check
         # One leg only: pythonVersion is pinned in pyproject, so the result does
         # not vary with the runner's interpreter.
-        if: matrix.python-version == '3.14'
+        if: matrix.python-version == '3.15'
         run: pyright invoice_machine/
 
       - name: Run tests
@@ -81,7 +81,7 @@ jobs:
         # Coverage on one leg: the greenlet-aware tracer roughly doubles the run.
         run: >-
           pytest -q -o faulthandler_timeout=120
-          ${{ matrix.python-version == '3.14' && '--cov --cov-report=term-missing --cov-fail-under=79' || '' }}
+          ${{ matrix.python-version == '3.15' && '--cov --cov-report=term-missing --cov-fail-under=79' || '' }}
 
   frontend:
     if: github.event_name != 'schedule'
