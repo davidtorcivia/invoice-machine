@@ -44,7 +44,7 @@ dev = [
     "httpx>=0.26.0",
     # Pinned to a minor series: ruff's formatter changes between releases, and
     # an open-ended range means a ruff release turns CI red without a commit.
-    "ruff>=0.16,<0.17",
+    "ruff>=0.16,<0.18",
     # Pinned exactly: pyright adds diagnostics between releases, so an
     # unpinned range turns CI red without a commit. Wraps the npm package.
     "pyright==1.1.414",
